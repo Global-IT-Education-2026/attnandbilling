@@ -95,6 +95,15 @@ def _institute_or_404(conn, institute_id):
     return institute
 
 
+def _hostname_in_use(conn, hostname, institute_id=None):
+    sql = "SELECT institute_id FROM institute_domains WHERE hostname = ?"
+    params = [hostname]
+    if institute_id is not None:
+        sql += " AND institute_id != ?"
+        params.append(institute_id)
+    return conn.execute(sql, tuple(params)).fetchone() is not None
+
+
 def _validate_institute_form(conn, institute_id=None):
     name = request.form.get("name", "").strip()
     short_name = request.form.get("short_name", "").strip()
@@ -119,14 +128,8 @@ def _validate_institute_form(conn, institute_id=None):
     if conn.execute(sql, tuple(params)).fetchone():
         return None, "That institute slug is already in use."
 
-    if hostname:
-        params = [hostname]
-        sql = "SELECT institute_id FROM institute_domains WHERE hostname = ?"
-        if institute_id is not None:
-            sql += " AND institute_id != ?"
-            params.append(institute_id)
-        if conn.execute(sql, tuple(params)).fetchone():
-            return None, "That hostname is already assigned to another institute."
+    if hostname and _hostname_in_use(conn, hostname, institute_id):
+        return None, "That hostname is already assigned to another institute."
 
     return {
         "name": name,
@@ -437,11 +440,7 @@ def institute_edit(institute_id):
             "SELECT * FROM institute_branding WHERE institute_id = ?",
             (institute_id,),
         ).fetchone()
-        primary_domain = conn.execute(
-            """SELECT * FROM institute_domains
-               WHERE institute_id = ? AND is_primary = 1 ORDER BY id LIMIT 1""",
-            (institute_id,),
-        ).fetchone()
+        primary_domain = _get_primary_domain(conn, institute_id)
         if request.method == "GET":
             return render_template(
                 "platform_admin/institute_form.html",
@@ -497,56 +496,85 @@ def institute_edit(institute_id):
             ),
         )
         if values["hostname"]:
-            hostname_changed = (
-                not primary_domain
-                or primary_domain["hostname"] != values["hostname"]
-            )
-            # Editing identity or branding must not invalidate a domain that was
-            # already verified. Only a real hostname change requires a new
-            # ownership challenge.
-            if primary_domain and not hostname_changed:
-                pass
-            else:
-                domain_status, verified_at = _domain_activation(values["hostname"])
-                if domain_status == "active":
-                    token, record_name = None, None
-                else:
-                    token, record_name = _new_domain_challenge(values["hostname"])
-            if primary_domain and hostname_changed:
-                conn.execute(
-                    """
-                    UPDATE institute_domains
-                    SET hostname = ?, status = ?, verified_at = ?,
-                        verification_token = ?, verification_record_name = ?,
-                        verification_last_checked_at = NULL,
-                        verification_message = NULL, updated_at = ?
-                    WHERE id = ? AND institute_id = ?
-                    """,
-                    (
-                        values["hostname"], domain_status, verified_at,
-                        token, record_name, now,
-                        primary_domain["id"], institute_id,
-                    ),
-                )
-            elif not primary_domain:
-                conn.execute(
-                    """
-                    INSERT INTO institute_domains (
-                        institute_id, hostname, domain_type, is_primary, status,
-                        verified_at, verification_token, verification_record_name,
-                        created_at, updated_at
-                    ) VALUES (?, ?, 'custom', 1, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        institute_id, values["hostname"], domain_status,
-                        verified_at, token, record_name, now, now,
-                    ),
-                )
+            _save_primary_domain(conn, institute_id, primary_domain, values["hostname"], now)
         conn.commit()
         clear_tenant_cache()
         clear_company_cache(institute_id)
         flash("Institute settings updated.", "success")
         return redirect(url_for("platform_admin.institute_detail", institute_id=institute_id))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _get_primary_domain(conn, institute_id):
+    return conn.execute(
+        """SELECT * FROM institute_domains
+           WHERE institute_id = ? AND is_primary = 1 ORDER BY id LIMIT 1""",
+        (institute_id,),
+    ).fetchone()
+
+
+def _save_primary_domain(conn, institute_id, primary_domain, hostname, now):
+    if primary_domain and primary_domain["hostname"] == hostname:
+        return
+
+    domain_status, verified_at = _domain_activation(hostname)
+    token, record_name = (None, None) if verified_at else _new_domain_challenge(hostname)
+    if primary_domain:
+        conn.execute(
+            """
+            UPDATE institute_domains
+            SET hostname = ?, status = ?, verified_at = ?,
+                verification_token = ?, verification_record_name = ?,
+                verification_last_checked_at = NULL,
+                verification_message = NULL, updated_at = ?
+            WHERE id = ? AND institute_id = ?
+            """,
+            (
+                hostname, domain_status, verified_at,
+                token, record_name, now,
+                primary_domain["id"], institute_id,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO institute_domains (
+                institute_id, hostname, domain_type, is_primary, status,
+                verified_at, verification_token, verification_record_name,
+                created_at, updated_at
+            ) VALUES (?, ?, 'custom', 1, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                institute_id, hostname, domain_status,
+                verified_at, token, record_name, now, now,
+            ),
+        )
+
+
+@platform_admin_bp.post("/institutes/<int:institute_id>/primary-domain")
+@login_required
+@platform_owner_required
+def institute_primary_domain(institute_id):
+    hostname = normalize_hostname(request.form.get("hostname"))
+    conn = get_conn()
+    try:
+        _institute_or_404(conn, institute_id)
+        primary_domain = _get_primary_domain(conn, institute_id)
+        if not hostname:
+            flash("Enter a valid primary hostname, such as portal.example.com.", "danger")
+        elif (not primary_domain or primary_domain["hostname"] != hostname) and _hostname_in_use(conn, hostname):
+            flash("That hostname is already assigned.", "danger")
+        else:
+            _save_primary_domain(conn, institute_id, primary_domain, hostname, _now())
+            conn.commit()
+            clear_tenant_cache()
+            flash("Primary hostname saved.", "success")
+            return redirect(url_for("platform_admin.institute_detail", institute_id=institute_id))
+        return redirect(url_for("platform_admin.institute_edit", institute_id=institute_id))
     except Exception:
         conn.rollback()
         raise
