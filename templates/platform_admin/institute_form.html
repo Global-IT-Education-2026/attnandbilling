@@ -4,13 +4,31 @@
 {% block content %}
 {% set source = branding or {} %}
 <div class="container-fluid">
+  {% if institute %}
+  <form method="post" action="{{ url_for('platform_admin.institute_primary_domain', institute_id=institute.id) }}" class="card border-0 shadow-sm p-4 mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h4>Primary domain</h4>
+    <div class="row g-3 align-items-end">
+      <div class="col-md-6">
+        <label for="primary-hostname" class="form-label">Primary hostname</label>
+        <input class="form-control" id="primary-hostname" name="hostname" required maxlength="253"
+               placeholder="institute.example.com" value="{{ primary_domain.hostname if primary_domain else '' }}"
+               aria-describedby="primary-hostname-help">
+      </div>
+      <div class="col-md-auto"><button class="btn btn-primary" type="submit">Save hostname</button></div>
+    </div>
+    <div id="primary-hostname-help" class="form-text">New or changed domains remain pending until verified.</div>
+  </form>
+  {% endif %}
   <form method="post" enctype="multipart/form-data" class="card border-0 shadow-sm p-4">
     <h4>Institute identity</h4>
     <div class="row g-3">
       <div class="col-md-6"><label class="form-label">Name *</label><input class="form-control" name="name" required value="{{ request.form.get('name', institute.name if institute else '') }}"></div>
       <div class="col-md-3"><label class="form-label">Short name *</label><input class="form-control" name="short_name" required value="{{ request.form.get('short_name', institute.short_name if institute else '') }}"></div>
       <div class="col-md-3"><label class="form-label">Slug *</label><input class="form-control" name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value="{{ request.form.get('slug', institute.slug if institute else '') }}"></div>
-      <div class="col-md-6"><label class="form-label">Primary hostname</label><input class="form-control" name="hostname" placeholder="institute.example.com" value="{{ request.form.get('hostname', primary_domain.hostname if primary_domain is defined and primary_domain else '') }}"><div class="form-text">New or changed domains remain pending until verified.</div></div>
+      {% if not institute %}
+      <div class="col-md-6"><label class="form-label">Primary hostname</label><input class="form-control" name="hostname" placeholder="institute.example.com" value="{{ request.form.get('hostname', '') }}"><div class="form-text">New or changed domains remain pending until verified.</div></div>
+      {% endif %}
       <div class="col-md-2"><label class="form-label">Timezone</label><input class="form-control" name="timezone" value="{{ request.form.get('timezone', institute.timezone if institute else 'Asia/Kolkata') }}"></div>
       <div class="col-md-2"><label class="form-label">Locale</label><input class="form-control" name="locale" value="{{ request.form.get('locale', institute.locale if institute else 'en-IN') }}"></div>
       <div class="col-md-2"><label class="form-label">Currency</label><input class="form-control" name="currency_code" maxlength="3" value="{{ request.form.get('currency_code', institute.currency_code if institute else 'INR') }}"></div>
