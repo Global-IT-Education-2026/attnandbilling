@@ -10,6 +10,7 @@ from . import certificates_bp
 
 logger = logging.getLogger("app.certificates")
 from .services import EligibilityService, CertificateService
+from .automatic import find_certificate_candidates
 from .verifier import verify_certificate_number, verify_certificate_signed
 from .generator import get_certificate_render_data
 from .audit import log_certificate_action
@@ -175,36 +176,29 @@ def student_certificates_list():
         settings = EligibilityService.get_settings(cur)
         
         if settings.get("auto_generate_certificates", 1) == 1:
-            # Query courses for which student has passed final exam attempts submitted at least 24 hours ago
+            # Exams store a program ID; resolve its invoiced course before issuance.
             pass_threshold = settings.get("default_pass_percentage", 50.0)
-            invoiced_courses = cur.execute(
-                """
-                SELECT DISTINCT c.id
-                FROM courses c
-                WHERE EXISTS (
-                    SELECT 1 FROM lms_final_exam_attempts a
-                    WHERE a.student_id = ? 
-                      AND a.course_id = c.id
-                      AND a.score_percent >= ?
-                      AND datetime(a.submitted_at) <= datetime('now', '-24 hours')
-                )
-                """,
-                (student_id, pass_threshold)
-            ).fetchall()
+            invoiced_courses = find_certificate_candidates(
+                cur, get_current_institute_id(default=1), pass_threshold, student_id=student_id
+            )
             
             for c in invoiced_courses:
                 try:
                     # Attempt transactional issuance (will skip if already exists or not eligible)
                     CertificateService.issue_certificate(
-                        conn, student_id, c["id"],
+                        conn, student_id, c["course_id"],
                         performed_by=None,
                         ip_address="System Auto",
                         user_agent="System Auto-Generation Flow"
                     )
                     conn.commit()
-                except Exception as ex:
-                    # Rollback and proceed safely (non-blocking)
+                except ValueError:
+                    # Candidate selection does not replace the full eligibility check.
                     conn.rollback()
+                except Exception:
+                    conn.rollback()
+                    logger.exception("Automatic certificate issuance failed for student_id=%s course_id=%s",
+                                     student_id, c['course_id'])
 
         # Fetch student's issued certificates
         certs = conn.execute(
@@ -213,10 +207,10 @@ def student_certificates_list():
             FROM certificates c
             JOIN certificate_templates t ON t.id = c.template_id
             JOIN courses cr ON cr.id = c.course_id
-            WHERE c.student_id = ?
+            WHERE c.student_id = ? AND c.institute_id = ?
             ORDER BY c.issue_date DESC, c.id DESC
             """,
-            (student_id,)
+            (student_id, get_current_institute_id(default=1))
         ).fetchall()
         
         # Load Company Info

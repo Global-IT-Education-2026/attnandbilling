@@ -16,6 +16,8 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from db import get_conn
 from modules.certificates.services import EligibilityService, CertificateService
+from modules.certificates.automatic import find_certificate_candidates
+from services.tenant_context import get_current_institute_id
 
 
 def run():
@@ -35,43 +37,10 @@ def run():
 
         pass_threshold = settings.get("default_pass_percentage", 50.0)
 
-        # 2. Query students who are invoiced for a course, do not have an Active certificate,
-        # and have passed the final exam(s) for the mapped programs at least 24 hours ago.
-        # We drive this by finding student-course registrations that have a passed exam attempt >= 24 hours ago.
-        passed_attempts = cur.execute(
-            """
-            SELECT DISTINCT
-                i.student_id,
-                ii.course_id,
-                s.full_name AS student_name,
-                c.course_name
-            FROM invoice_items ii
-            JOIN invoices i ON i.id = ii.invoice_id
-            JOIN students s ON s.id = i.student_id
-            JOIN courses c ON c.id = ii.course_id
-            WHERE i.status != 'cancelled'
-              AND NOT EXISTS (
-                  SELECT 1 FROM certificates cert
-                  WHERE cert.student_id = i.student_id
-                    AND cert.course_id = ii.course_id
-                    AND cert.status = 'Active'
-              )
-              AND EXISTS (
-                  SELECT 1 FROM lms_final_exam_attempts att
-                  WHERE att.student_id = i.student_id
-                    AND datetime(att.submitted_at) <= datetime('now', '-24 hours')
-                    AND att.score_percent >= ?
-                    AND (
-                        att.course_id = ii.course_id
-                        OR EXISTS (
-                            SELECT 1 FROM lms_course_program_map cpm
-                            WHERE cpm.course_id = ii.course_id AND cpm.program_id = att.course_id
-                        )
-                    )
-              )
-            """,
-            (pass_threshold,),
-        ).fetchall()
+        # 2. Share the portal's course/program resolution and 24-hour candidate gate.
+        passed_attempts = find_certificate_candidates(
+            cur, get_current_institute_id(default=1), pass_threshold
+        )
 
         if not passed_attempts:
             print("No new eligible candidates found with final exams completed > 24 hours ago.")
