@@ -6,7 +6,7 @@ A read-only review of the live Flask ERP (`naveenlakshman/attnandbilling`), rank
 
 ## Flask delivery update · 25 December 2026
 
-**F-001–F-004 are fixed and deployed in PR #9 (`abc64db`). F-005 remains open and was outside that release.** The descriptions and old line numbers below document the original review, rather than current export behavior.
+**F-001–F-004 are fixed and deployed in PR #9 (`abc64db`). F-005 remains unresolved; its proposed email flow is on hold because registered email addresses are incorrect, as confirmed by Naveen.** The descriptions and old line numbers below document the original review, rather than current export behavior.
 
 Both export endpoints now share `services/data_exports.py`: 17 approved tables, explicit safe columns, written ownership filters, fresh active-admin/membership checks, formula-safe cells and mandatory audit logging. Staff/support sessions, unresolved or fallback tenants, unknown tables and mismatched tenant sessions receive no export. See [07 · Release evidence](07-implementation-status.md).
 
@@ -16,7 +16,7 @@ Both export endpoints now share `services/data_exports.py`: 17 approved tables, 
 | F-002 | HIGH | Both export features include password hashes and public document tokens for the admin's own institute | Fixed and production-verified 2026-12-25 · explicit safe columns |
 | F-003 | MEDIUM | Exported CSV and Excel cells aren't protected against formula injection | Fixed and production-verified 2026-12-25 · CSV/Excel cell escaping |
 | F-004 | MEDIUM (to verify) | Exports fall back to institute 1 (Global IT) when the current institute can't be resolved | Fixed and verified 2026-12-25 · unresolved/fallback and mismatched tenants refused |
-| F-005 | HIGH (to verify) | A student's portal password is their student code until they first log in, so anyone who knows the code can take over the account | Open · outside PR #9 · safe activation/reset remains outstanding |
+| F-005 | HIGH (to verify) | A student's portal password is their student code until they first log in, so anyone who knows the code can take over the account | Blocked / on hold · incorrect registered emails · no implementation approved |
 
 **Original review context:** all findings are from code at commit `b50fe4f` (2026-12-10) on `main`. **Checked again on 11 Dec 2026:** the same functions exist on the branch that appears to run in production (`codex/final-exam-improvement`, see item 05), so the findings still apply. Line numbers refer to `main`. The table lists were verified against the production schema on 11 Dec.
 
@@ -83,6 +83,12 @@ Both export endpoints now share `services/data_exports.py`: 17 approved tables, 
 ---
 
 ## F-005 · HIGH (to verify) · Student portal password defaults to the student code
+
+**Decision · 25 December 2026:** Naveen confirmed that the database contains incorrect student email addresses and instructed the team **not to implement the proposed email activation/reset flow now**. No contact-data audit was performed to determine how many addresses are affected. Sending recovery links to the existing addresses is not approved.
+
+F-005 is **unresolved**, not fixed or accepted as safe. Before implementation resumes, agree how registered contact details will be corrected and verified, or approve an alternative independently verified recovery channel. Phone/WhatsApp ownership has not been established as a substitute. Naveen will communicate this blocker to the [Django project](https://github.com/Global-IT-Education-2026/global-it-erp); no cross-repository message or issue has been posted by this task.
+
+Only the branch and read-only flow inspection were completed before the hold. No application changes, migrations, production changes, activation emails or implementation PR were created. The original findings and suggested remedy below remain context, not an approved implementation plan.
 
 **Where:** `modules/billing/routes.py`
 - `toggle_portal` (line 653): enabling portal access sets the password to `student_code` (around line 674) and shows it in the success message (line 683).
