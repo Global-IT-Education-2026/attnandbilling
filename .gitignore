@@ -277,3 +277,7 @@ scratch/cashfree-production-release/
 /scratch/accuracy-tests-*/
 /scratch/erp-accuracy-review/
 /scratch/hr-module-review/
+
+# Generated agent artifacts and local runtime uploads (root paths only)
+/brain/
+/uploads/
