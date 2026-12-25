@@ -9,7 +9,7 @@ From 1 April 2027, Head Office admissions happen in Django with a shorter form. 
 
 **Partially complete: section 2, question 6 (gender) is implemented and production-verified in PR #9.** Student and lead forms now offer **Male, Female, Other, Prefer not to say**; the student Excel import template has the same choices. Rendering tests verify selection preservation.
 
-Other intake questions and safe portal activation/reset (F-005) remain open. This release did not enable Django admissions, portal activation, a copy workflow or new-record labels. See [07 · Implementation status](07-implementation-status.md).
+Other intake questions remain open. Safe portal activation/reset (F-005) is blocked: registered email addresses are incorrect and Naveen has paused implementation pending agreement on verified contact data or an alternative recovery channel. This release did not enable Django admissions, portal activation, a copy workflow or new-record labels. See [07 · Implementation status](07-implementation-status.md).
 
 ## 1. What a new student row will look like
 
@@ -43,6 +43,11 @@ Other intake questions and safe portal activation/reset (F-005) remain open. Thi
    Tests cover rendered selections and the generated import workbook. Production checks confirmed the forms and template for two institutes. The Flask-side request is complete; **Django's own feature setting was not changed**. The other intake and portal requirements remain open.
 
 ## 3. Student portal activation and reset (needed before we switch on activation)
+
+**On hold · 25 December 2026.** Naveen confirmed that existing student email addresses in the database are incorrect and requested no implementation of the proposed email-based activation/reset flow. Do not send links to those addresses. No alternative phone/WhatsApp flow has been approved or its contact ownership verified.
+
+The Django dependency remains blocked: do not treat this handover as confirmation that safe activation is available. Naveen will raise the issue in the [Django repository](https://github.com/Global-IT-Education-2026/global-it-erp). Resume only after a contact-correction/verification process or an alternative verified channel is agreed and Naveen approves a revised plan. No delivery date is committed. The requirements below remain outstanding.
+
 Today, enabling the portal and resetting its password both set the password to the **student code** (F-005). Django won't copy `portal_enabled = 1` for new students until your team confirms a safe flow:
 - **Activation** by a single-use link or OTP sent to the student's WhatsApp number or email, valid for a short time; the student sets their own password.
 - **Reset** the same way. No password is derived from the student code, shown on screen or sent in a message.

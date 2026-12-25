@@ -12,12 +12,23 @@
 | F-004: institute fallback | Deployed and verified | Fallback/unresolved tenants and mismatched sessions receive no export |
 | Export authorization and audit | Deployed and verified | Fresh active-admin/membership checks; staff/support denied; mandatory audit insert |
 | Item 06 §2.6: gender | Deployed and verified | New choice in student/lead forms and import workbook; selected values preserved |
-| F-005: safe portal activation/reset | Open; outside PR #9 | Design, implementation, verification and release remain outstanding |
+| F-005: safe portal activation/reset | Blocked / on hold; unresolved | Incorrect registered emails confirmed by Naveen; no implementation approved pending verified contact data or an agreed alternative channel |
 | Historical export access / credential rotation | Open | The release did not investigate historical access or rotate credentials |
 | Item 03: April Head Office lock | Open | Write blocking, payment/reminder changes, portal links and acceptance remain outstanding |
 | Item 04: one-way copy | Open | Mappings, supported side effects, grants, sync, daily comparison and staging acceptance remain outstanding |
 | Item 05: deployed code/schema | Partially answered | This release is recorded; full source reconciliation and finance/admissions answers remain open |
 | Other item 06 intake decisions | Open | Labels/mappings, blanks across every output, lead conversion and admissions semantics remain outstanding |
+
+## F-005 decision · 25 December 2026
+
+Naveen confirmed that existing student email addresses in the database are incorrect and instructed the team **not to implement the proposed email-based portal activation/password reset flow now**. This is a user-reported data-quality blocker; no database audit or affected-account count was performed.
+
+- Latest `main` was pulled and branch `codex/f005-safe-portal-access` was created. The existing flows were inspected read-only.
+- No application implementation, migration, production change, recovery message or implementation PR was created. This update records the decision in documentation only.
+- F-005 remains unresolved. Email recovery cannot be treated as ready, and phone/WhatsApp ownership must not be assumed correct as a fallback.
+- Resume only after registered contacts are corrected and verified, or an alternative independently verified recovery channel is agreed, followed by Naveen's approval of a revised implementation plan.
+- Naveen will communicate the blocker in [Global-IT-Education-2026/global-it-erp](https://github.com/Global-IT-Education-2026/global-it-erp). This task has not posted an issue, comment or change there.
+- Django-side portal activation remains blocked pending a safe agreed flow. No implementation or release date is committed.
 
 ## Merged change and production release
 
@@ -61,4 +72,4 @@ This workstation-only setup lives under `%LOCALAPPDATA%/Programs/CodexVSCodeGitG
 
 ## Next review
 
-Choose the next implementation scope from the open items. The April lock and copy are not enabled, and this Flask release did not change Django's gender feature setting. Original dates remain planning requirements rather than newly accepted commitments.
+F-005 implementation is on hold pending the contact-data/channel decision above. Choose other work from the open items; do not resume the paused email flow without a revised approved plan. The April lock and copy are not enabled, and this Flask release did not change Django's gender feature setting. Original dates remain planning requirements rather than newly accepted commitments.
