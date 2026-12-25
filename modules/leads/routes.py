@@ -48,7 +48,7 @@ def _format_ist_datetime(value):
 
     return parsed.strftime("%d-%m-%Y %I:%M %p")
 
-GENDER_OPTIONS = ["Male", "Female", "Other"]
+GENDER_OPTIONS = ["Male", "Female", "Other", "Prefer not to say"]
 
 EDUCATION_OPTIONS = [
     "School Student",

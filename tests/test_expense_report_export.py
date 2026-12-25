@@ -12,6 +12,12 @@ from test_course_billing_reports import connect, web
 def expenses(connect, web):
     conn = connect()
     conn.executescript('''
+
+        CREATE TABLE institute_memberships (id INTEGER PRIMARY KEY,institute_id INTEGER,user_id INTEGER,membership_role TEXT,is_active INTEGER);
+        INSERT INTO institute_memberships VALUES (1,7,10,'institute_admin',1),(2,16,20,'institute_admin',1);
+        CREATE TABLE activity_logs (id INTEGER PRIMARY KEY,institute_id INTEGER,user_id INTEGER,branch_id INTEGER,action_type TEXT,module_name TEXT,record_id INTEGER,description TEXT,created_at TEXT);
+        CREATE TABLE users (id INTEGER PRIMARY KEY,institute_id INTEGER,full_name TEXT,username TEXT,role TEXT,is_active INTEGER);
+        INSERT INTO users VALUES (10,7,'Admin','admin','admin',1),(20,16,'Foreign admin','foreign','admin',1);
         CREATE TABLE institutes (id INTEGER PRIMARY KEY, name TEXT);
         CREATE TABLE expense_categories (id INTEGER PRIMARY KEY,institute_id INTEGER,category_name TEXT);
         CREATE TABLE expenses (id INTEGER PRIMARY KEY,expense_date TEXT,branch_id INTEGER,category_id INTEGER,
@@ -74,6 +80,7 @@ def test_export_uses_the_selected_institutes_names_only(expenses, monkeypatch):
     monkeypatch.setattr(routes, 'get_current_institute_id', lambda **kwargs:16)
     with client.session_transaction() as state:
         state['institute_id'] = 16
+        state['user_id'] = 20
     _, rows = export(client)
     assert set(rows) == {'3'}
     assert rows['3']['branch_name'] == 'Foreign branch'
@@ -123,5 +130,4 @@ def test_expense_export_still_requires_admin(expenses, logged_in, role, location
         if logged_in:
             state.update(user_id=10,institute_id=7,role=role)
     response = client.get('/reports/export/expenses')
-    assert response.status_code == 302
-    assert response.location.endswith(location)
+    assert response.status_code == 403

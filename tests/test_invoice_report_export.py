@@ -86,6 +86,7 @@ def test_writeoffs_and_names_are_restricted_to_the_selected_institute(invoices, 
     monkeypatch.setattr(routes,'get_current_institute_id',lambda **kwargs:16)
     with client.session_transaction() as state:
         state['institute_id'] = 16
+        state['user_id'] = 20
     _, rows = export(client)
     assert set(rows) == {'109'}
     assert rows['109']['created_by_name'] == 'Foreign user'
@@ -113,4 +114,4 @@ def test_invoice_export_remains_admin_only(invoices, logged_in, role, location):
         if logged_in:
             state.update(user_id=10,institute_id=7,role=role)
     response = client.get('/reports/export/invoices')
-    assert response.status_code == 302 and response.location.endswith(location)
+    assert response.status_code == 403

@@ -13,9 +13,13 @@ def receipts(connect, web):
     conn = connect()
     conn.executescript('''
         CREATE TABLE institutes (id INTEGER PRIMARY KEY,name TEXT);
-        CREATE TABLE users (id INTEGER PRIMARY KEY,institute_id INTEGER,full_name TEXT,username TEXT);
+        CREATE TABLE users (id INTEGER PRIMARY KEY,institute_id INTEGER,full_name TEXT,username TEXT,role TEXT DEFAULT 'admin',is_active INTEGER DEFAULT 1);
         INSERT INTO institutes VALUES (7,'Global IT Education'),(16,'Other Institute');
-        INSERT INTO users VALUES (10,7,'Naveen Lakshman','naveen'),(11,7,'','counter'),(20,16,'Foreign user','foreign');
+        INSERT INTO users (id,institute_id,full_name,username) VALUES (10,7,'Naveen Lakshman','naveen'),(11,7,'','counter'),(20,16,'Foreign user','foreign');
+
+        CREATE TABLE institute_memberships (id INTEGER PRIMARY KEY,institute_id INTEGER,user_id INTEGER,membership_role TEXT,is_active INTEGER);
+        INSERT INTO institute_memberships VALUES (1,7,10,'institute_admin',1),(2,16,20,'institute_admin',1);
+        CREATE TABLE activity_logs (id INTEGER PRIMARY KEY,institute_id INTEGER,user_id INTEGER,branch_id INTEGER,action_type TEXT,module_name TEXT,record_id INTEGER,description TEXT,created_at TEXT);
         ALTER TABLE receipts ADD COLUMN created_by INTEGER;
         ALTER TABLE receipts ADD COLUMN created_at TEXT;
         ALTER TABLE receipts ADD COLUMN notes TEXT;
@@ -77,6 +81,7 @@ def test_other_institute_gets_only_its_own_receipts_and_creator_names(receipts, 
     monkeypatch.setattr(routes,'get_current_institute_id',lambda **kwargs:16)
     with client.session_transaction() as state:
         state['institute_id'] = 16
+        state['user_id'] = 20
     _, rows = export(client)
     assert set(rows) == {'1007','1008'}
     assert all(row['institute_name'] == 'Other Institute' for row in rows.values())
@@ -115,4 +120,4 @@ def test_receipt_export_remains_admin_only(receipts, logged_in, role, location):
         if logged_in:
             state.update(user_id=10,institute_id=7,role=role)
     response = client.get('/reports/export/receipts')
-    assert response.status_code == 302 and response.location.endswith(location)
+    assert response.status_code == 403

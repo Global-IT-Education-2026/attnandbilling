@@ -350,9 +350,7 @@
       <div class="report-card-count">{{ stats.activity_logs.count }}</div>
       <div class="report-card-description">Complete audit trail of system activities</div>
       <div class="report-card-action">
-        <a href="{{ url_for('reports.export_csv', table_name='activity_logs') }}" class="export-btn">
-          ⬇️ Export CSV
-        </a>
+        <span class="text-muted">System logs are not included in business data exports.</span>
       </div>
     </div>
   </div>
