@@ -552,11 +552,17 @@ def test_all_tables_export_cannot_include_global_or_foreign_accuracy_data(releas
     collections.payment(c,8,80,8,10,'2026-04-01',8,'branch','cash',None,'foreign-payment',invoice_id=8)
     c.execute("INSERT INTO attendance_records(student_id,batch_id,branch_id,attendance_date,status,created_at) VALUES(8,1,1,'2026-04-01','present','2026-04-01')")
     c.commit();c.close()
-    monkeypatch.setattr(exports,'get_conn',release_connection)
-    data=exports.get_all_tables_data(current_inst=7)
-    assert 'platform_fixture_secrets' not in data
-    for table in ['course_admissions','collection_payments','receipt_details','accuracy_audit']:
-        assert data[table]['data'] and all(r['institute_id']==7 for r in data[table]['data'])
-    assert data['attendance_records']['data']==[]
+    from services.data_exports import EXPORT_COLUMNS, load_table_export
+    from werkzeug.exceptions import Forbidden
+    conn=release_connection()
+    try:
+        for table in ['platform_fixture_secrets','course_admissions','collection_payments','receipt_details','accuracy_audit']:
+            assert table not in EXPORT_COLUMNS
+            with pytest.raises(Forbidden):
+                load_table_export(conn,table,7)
+        assert all(r['institute_id']==7 for r in load_table_export(conn,'students',7)['data'])
+        assert load_table_export(conn,'attendance_records',7)['data']==[]
+    finally:
+        conn.close()
 
 

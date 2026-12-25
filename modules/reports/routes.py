@@ -1,11 +1,12 @@
 from services import finance_ledger as ledger
+from services.data_exports import EXPORT_COLUMNS, audit_export, export_identity, load_table_export, require_export_admin, safe_cell
 import io
 import csv
 import calendar
 import openpyxl
 import openpyxl.styles
 from collections import defaultdict
-from flask import Blueprint, render_template, send_file, flash, redirect, url_for, session, request, jsonify
+from flask import Blueprint, render_template, send_file, flash, redirect, url_for, session, request, jsonify, abort, current_app
 from db import get_conn, get_company_profile, log_activity
 from modules.core.utils import login_required, admin_required
 from werkzeug.security import generate_password_hash
@@ -1348,165 +1349,49 @@ def attendance_calendar_settings():
 
 
 @reports_bp.route("/export/<table_name>")
-@login_required
-@admin_required
 def export_csv(table_name):
-    """Export any table to CSV"""
-    allowed_tables = {
-        "activity_logs": "activity_logs",
-        "branches": "branches",
-        "courses": "courses",
-        "expense_categories": "expense_categories",
-        "expenses": "expenses",
-        "followups": "followups",
-        "installment_plans": "installment_plans",
-        "invoice_items": "invoice_items",
-        "invoices": "invoices",
-        "leads": "leads",
-        "receipts": "receipts",
-        "students": "students",
-        "users": "users"
-    }
-    
-    if table_name not in allowed_tables:
-        flash(f"Invalid table: {table_name}", "danger")
-        return redirect(url_for("reports.dashboard"))
-    
+    """Export an approved business table for a freshly authorized institute admin."""
+    from werkzeug.exceptions import HTTPException
+    institute_id, actor_id = export_identity(get_current_institute_id())
+    if table_name not in EXPORT_COLUMNS:
+        abort(403)
     conn = get_conn()
-    cur = conn.cursor()
-    
     try:
-        current_inst = get_current_institute_id(default=1)
-        tbl = allowed_tables[table_name]
-        if tbl == "expenses":
-            cur.execute("""
-                SELECT e.*, b.branch_name, ec.category_name, i.name AS institute_name
-                FROM expenses e
-                LEFT JOIN branches b ON b.id = e.branch_id AND b.institute_id = e.institute_id
-                LEFT JOIN expense_categories ec ON ec.id = e.category_id AND ec.institute_id = e.institute_id
-                LEFT JOIN institutes i ON i.id = e.institute_id
-                WHERE e.institute_id = ?
-                ORDER BY e.expense_date, e.id
-            """, (current_inst,))
-        elif tbl == "receipts" and ledger.available(conn):
-            cur.execute("""
-                SELECT r.*,COALESCE(NULLIF(u.full_name,''),u.username) AS created_by_name,i.name AS institute_name,
-                       p.collection_branch_id,COALESCE(p.payment_channel,'unresolved') AS payment_channel,
-                       p.payment_date,p.payment_reference,COALESCE(p.date_source,'legacy_unresolved') AS date_source
-                FROM receipts r
-                LEFT JOIN receipt_details d ON d.receipt_id=r.id AND d.institute_id=r.institute_id
-                LEFT JOIN collection_payments p ON p.id=d.payment_id AND p.institute_id=r.institute_id
-                LEFT JOIN users u ON u.id=r.created_by AND u.institute_id=r.institute_id
-                LEFT JOIN institutes i ON i.id=r.institute_id
-                WHERE r.institute_id=? ORDER BY r.id
-            """,(current_inst,))
-        elif tbl == "receipts":
-            cur.execute("""
-                SELECT r.*, COALESCE(NULLIF(u.full_name, ''), u.username) AS created_by_name,
-                       i.name AS institute_name
-                FROM receipts r
-                LEFT JOIN users u ON u.id = r.created_by AND u.institute_id = r.institute_id
-                LEFT JOIN institutes i ON i.id = r.institute_id
-                WHERE r.institute_id = ?
-                ORDER BY r.id
-            """, (current_inst,))
-        elif tbl == "invoices":
-            cur.execute("""
-                SELECT inv.*, COALESCE(NULLIF(u.full_name, ''), u.username) AS created_by_name,
-                       i.name AS institute_name,
-                       ROUND(COALESCE(w.total_written_off, 0), 2) AS total_written_off
-                FROM invoices inv
-                LEFT JOIN users u ON u.id = inv.created_by AND u.institute_id = inv.institute_id
-                LEFT JOIN institutes i ON i.id = inv.institute_id
-                LEFT JOIN (
-                    SELECT invoice_id, institute_id, SUM(amount_written_off) AS total_written_off
-                    FROM bad_debt_writeoffs
-                    WHERE institute_id = ?
-                    GROUP BY invoice_id, institute_id
-                ) w ON w.invoice_id = inv.id AND w.institute_id = inv.institute_id
-                WHERE inv.institute_id = ?
-                ORDER BY inv.id
-            """, (current_inst, current_inst))
-        elif tbl in ("branches", "leads", "students", "activity_logs", "expense_categories"):
-            cur.execute(f"SELECT * FROM {tbl} WHERE institute_id = ?", (current_inst,))
-        elif tbl == "installment_plans":
-            cur.execute("SELECT ip.* FROM installment_plans ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.institute_id=?", (current_inst,))
-        elif tbl == "invoice_items":
-            cur.execute("SELECT ii.* FROM invoice_items ii JOIN invoices inv ON inv.id = ii.invoice_id WHERE inv.institute_id = ?", (current_inst,))
-        elif tbl == "followups":
-            cur.execute("SELECT f.* FROM followups f JOIN leads l ON l.id = f.lead_id WHERE l.institute_id = ?", (current_inst,))
-        elif tbl == "users":
-            cur.execute("SELECT * FROM users WHERE branch_id IN (SELECT id FROM branches WHERE institute_id = ?) OR id = ?", (current_inst, session.get("user_id")))
-        else:
-            cur.execute(f"SELECT * FROM {tbl} WHERE institute_id = ?", (current_inst,))
-        rows = cur.fetchall()
-        columns = [description[0] for description in cur.description]
-        if tbl=='invoices' and ledger.available(conn):
-            rows=[dict(r) for r in rows]
-            columns+=['outstanding_amount','credit_amount','net_receipts','net_writeoffs']
-            for r in rows:
-                t=ledger.totals(conn,current_inst,r['id'])
-                r.update(outstanding_amount=t['outstanding']/100,credit_amount=t['credit']/100,net_receipts=t['cash']/100,net_writeoffs=t['written_off']/100)
-        if tbl in {"expenses", "receipts", "invoices"}:
-            names = ({"branch_id": "branch_name", "category_id": "category_name", "institute_id": "institute_name"}
-                     if tbl == "expenses" else {"created_by": "created_by_name", "institute_id": "institute_name"})
-            columns = list(dict.fromkeys(names.get(column, column) for column in columns))
-        conn.close()
-        
-        if not rows:
-            flash(f"No data in {table_name}.", "warning")
-            return redirect(url_for("reports.dashboard"))
-        
+        require_export_admin(conn, institute_id)
+        export = load_table_export(conn, table_name, institute_id)
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(columns)
-        
-        for row in rows:
-            row_data = []
-            for col in columns:
-                value = row[col]
-                if table_name == "followups" and col == "created_at" and value:
+        writer.writerow(export['columns'])
+        for row in export['data']:
+            values = []
+            for column in export['columns']:
+                value = row.get(column)
+                if table_name == 'followups' and value and column in ('created_at','next_followup_date'):
                     try:
-                        if 'T' in str(value):
-                            dt = datetime.fromisoformat(value)
-                            value = dt.strftime("%d-%m-%Y %I:%M %p")
-                    except (ValueError, AttributeError):
+                        pattern = '%d-%m-%Y %I:%M %p' if column == 'created_at' else '%d-%m-%Y'
+                        value = datetime.fromisoformat(str(value)).strftime(pattern)
+                    except (ValueError,TypeError):
                         pass
-                if table_name == "followups" and col == "next_followup_date" and value:
-                    try:
-                        dt = datetime.strptime(str(value), "%Y-%m-%d")
-                        value = dt.strftime("%d-%m-%Y")
-                    except (ValueError, AttributeError):
-                        pass
-                if tbl in {"expenses", "receipts", "invoices"} and isinstance(value, str) and (
-                    value.lstrip().startswith(('=', '+', '-', '@')) or value.startswith(('\t', '\r', '\n'))
-                ):
-                    value = "'" + value
-                row_data.append(value if value is not None else "")
-            writer.writerow(row_data)
-        
-        csv_data = output.getvalue()
-        output.close()
-        
-        # Create response
-        response_file = io.BytesIO()
-        response_file.write(csv_data.encode("utf-8-sig" if tbl in {"expenses", "receipts", "invoices"} else "utf-8"))
-        response_file.seek(0)
-        
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{table_name}_{timestamp}.csv"
-        
-        return send_file(
-            response_file,
-            mimetype="text/csv",
-            as_attachment=True,
-            download_name=filename
-        )
-        
-    except Exception as e:
+                values.append(safe_cell(value))
+            writer.writerow(values)
+        encoding = 'utf-8-sig' if table_name in ('invoices','receipts','expenses') else 'utf-8'
+        response_file = io.BytesIO(output.getvalue().encode(encoding))
+        audit_export(conn, institute_id, actor_id, [table_name], 'csv')
+        conn.commit()
+        response = send_file(response_file, mimetype='text/csv', as_attachment=True,
+            download_name=table_name+'_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'.csv')
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        current_app.logger.exception('Institute CSV export failed')
+        flash('The export could not be created. Please contact your administrator.', 'danger')
+        return redirect(url_for('reports.dashboard'))
+    finally:
         conn.close()
-        flash(f"Error exporting {table_name}: {str(e)}", "danger")
-        return redirect(url_for("reports.dashboard"))
 
 
 @reports_bp.route("/export-leads-detailed")
@@ -1900,7 +1785,7 @@ def download_sample(table_name):
         # Specific Data Validation Dropdowns for Students sheet (without student_code)
         if table_name == "students":
             # Gender (Col E)
-            dv_gender = DataValidation(type="list", formula1='"Male, Female, Other"', allow_blank=True)
+            dv_gender = DataValidation(type="list", formula1='"Male,Female,Other,Prefer not to say"', allow_blank=True)
             ws_data.add_data_validation(dv_gender)
             dv_gender.add("E2:E5000")
 
