@@ -2,6 +2,12 @@
 
 **For:** the Flask team · **Basis:** ADR-0006, accepted by Naveen on 10 Dec 2026 with these conditions: the copy is **one-way (Django → Flask)**; Head Office editing is locked in Flask from 1 April (handover 03); **a daily comparison report flags any difference**.
 
+## Flask delivery update · 25 December 2026
+
+**Open; not implemented or production-verified by PR #9.** No copy job, dedicated database account, grants, reconciliation schedule or Django-to-Flask writes were created by that release.
+
+The gender option is ready on the Flask side. Required-field mappings, side effects, caching, IDs, grants and staging acceptance remain to be agreed. The export/gender release made no schema changes. See [07 · Outstanding work](07-implementation-status.md).
+
 ## 1. What Django will do (from 1 April 2027)
 - Django becomes the system of record for **institute 1** students, enrolments, courses and batches.
 - For institute 1 only, Django **writes new and changed rows** into these Flask tables within minutes: `students`, `student_batches`, `courses`, `batches`. It **never deletes** rows, never writes other institutes' data, and never changes table structure.

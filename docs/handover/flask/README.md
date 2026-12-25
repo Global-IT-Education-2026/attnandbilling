@@ -5,15 +5,23 @@
 
 The new Django ERP is replacing the Flask ERP module by module. Head Office **billing, students, courses and batches move to Django on 1 April 2027**. The Django project **never changes the Flask repo**: everything that needs a change in Flask is in this pack, for your team to plan, build and release your own way. We supply specifications, acceptance tests and staging data, and we test our side against your staging.
 
+## Flask delivery update · 25 December 2026
+
+**Completed and deployed:** PR [#9](https://github.com/Global-IT-Education-2026/attnandbilling/pull/9), merged as `abc64db`, implements export findings **F-001 through F-004** and **"Prefer not to say"** in the student/lead forms and student import template.
+
+**Still open:** F-005 and safe portal activation/reset; the April Head Office lock; Django-to-Flask copy; remaining intake decisions; and full reconciliation of production-only code with `main`. The dates below remain requested milestones, not newly confirmed commitments.
+
+See [07 · Implementation status and release evidence](07-implementation-status.md) for delivered work, validation and remaining actions. This copy now includes Flask delivery updates alongside the original requirements.
+
 ## What we're asking for
 
 | # | Item | Why | Dates we depend on |
 |---|---|---|---|
-| [01](01-security-findings.md) + [02](02-FLASK-FIX-001-export-allowlist.md) | **Security fix: data export** (F-001 CRITICAL to F-004). **Added 11 Dec: F-005** (student default password, HIGH, to verify), fix on your timeline | Any institute admin can download other institutes' data and the platform-owner password hash | Step 1 (switch off) **within 2 working days** · full fix **within 2 weeks** |
+| [01](01-security-findings.md) + [02](02-FLASK-FIX-001-export-allowlist.md) | **Data export F-001–F-004: deployed in PR #9 on 25 Dec. F-005: still open.** | Export scope, safe columns, authorization, formula escaping and audit logging are fixed; portal activation is separate | Export release complete · F-005 date remains to be agreed |
 | [03](03-head-office-lock-MIG-07.md) | **Head Office lock from 1 April 2027** | After the cut-over, Head Office edits students, courses and billing only in Django | Agree the spec **by Fri 15 Jan 2027** · on Flask staging **by Fri 26 Feb** · on production, switched off, **by Mon 22 Mar** · activates **Thu 1 Apr 00:00 IST** |
 | [04](04-one-way-copy-requirements.md) | **One-way copy from Django into Flask tables** | Flask LMS, student portal, attendance and certificates keep working for Head Office after 1 April | Answers to our questions **by Fri 15 Jan** · staging database access **by Fri 12 Feb** · staging test with your LMS/portal **by Fri 5 Mar** · production access **by Mon 22 Mar** |
 | [05](05-production-code-and-schema.md) | **Added 11 Dec: which code runs in production**, and a request to **merge the deployed branch into `main`**. 32 production tables (finance ledger, HR) come from unmerged branches | Billing reconciliation and the 1 April migration must read what Flask really writes | Answers **by Fri 8 Jan 2027**, with the pack acceptance |
-| [06](06-student-intake-changes.md) | **Added 13 Dec: new student intake.** Which templates print address and parent fields, new labels for new Django-written records only (existing records keep their meaning), blanks for new students, how leads are marked converted, what `course_admissions` means, and a **safe portal activation and reset** (F-005) before Django switches activation on | New Head Office students arrive from Django with a shorter record from 1 April | Answers **by Fri 15 Jan 2027** (with 04) · the safe portal flow: your date, before 1 April |
+| [06](06-student-intake-changes.md) | **New student intake: partially complete; gender option deployed in PR #9.** Which templates print address and parent fields, new labels for new Django-written records only (existing records keep their meaning), blanks for new students, how leads are marked converted, what `course_admissions` means, and a **safe portal activation and reset** (F-005) before Django switches activation on | New Head Office students arrive from Django with a shorter record from 1 April | Answers **by Fri 15 Jan 2027** (with 04) · the safe portal flow: your date, before 1 April |
 | 04 §5 | **Notice of schema changes** on the Flask tables we read | Our comparison reports, data migration and copy depend on them | Ongoing, **two weeks' notice** until the last Flask module is retired |
 
 **Please confirm by Fri 8 January 2027** that your team accepts these items and dates, or propose others. The 1 April cut-over has a go/no-go check on **1 March 2027**, and items 03 and 04 are part of it.

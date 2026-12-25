@@ -5,6 +5,12 @@
 
 From 1 April 2027, Head Office admissions happen in Django with a shorter form. The students Django copies into your `students` table will therefore have **some columns empty** that Flask fills today. Nothing changes for existing students: **their addresses, parent details and every issued document stay exactly as they are**, and the copy never clears a value already in Flask.
 
+## Flask delivery update · 25 December 2026
+
+**Partially complete: section 2, question 6 (gender) is implemented and production-verified in PR #9.** Student and lead forms now offer **Male, Female, Other, Prefer not to say**; the student Excel import template has the same choices. Rendering tests verify selection preservation.
+
+Other intake questions and safe portal activation/reset (F-005) remain open. This release did not enable Django admissions, portal activation, a copy workflow or new-record labels. See [07 · Implementation status](07-implementation-status.md).
+
 ## 1. What a new student row will look like
 
 | Column | From 1 April, for new Head Office students |
@@ -29,7 +35,12 @@ From 1 April 2027, Head Office admissions happen in Django with a shorter form. 
 4. **Enquiries.** When a Django admission comes from an enquiry, the admission links to your `leads` row. Walk-ins are recorded directly; Django will **not** create leads. How would you like the lead marked converted: by the copy (`leads.stage`, `status`, `conversion_date` only), or by a supported job on your side?
 5. **`course_admissions`.** The production schema has `course_admissions`, `admission_modules`, `invoice_item_admissions` and `training_assignments` (from `20261107_erp_data_accuracy.sql`, which isn't in `main`). Which deployed code writes them, and what does one row mean (one per student and course? per invoice?)? We need this to map existing admissions into Django on 31 March. (Also asked in handover 05.)
 
-6. **Gender values.** Django's admission form will offer **Female, Male, Other and Prefer not to say** (staff must pick one). Flask offers only Male, Female and Other in the student form (`templates/billing/student_form.html`, where it's required), the lead form (`GENDER_OPTIONS` in `modules/leads/routes.py`) and the Excel import template's validation (`modules/reports/routes.py`). Your `students.gender` column accepts the new value, but a staff member editing such a student in Flask would have to change it, and the import would refuse it. **Please add "Prefer not to say" to those three places and confirm.** Until you do, Django keeps "Prefer not to say" switched off. (Added 14 December 2026.)
+6. **Gender values — completed in Flask on 25 December 2026.** PR #9 added **"Prefer not to say"** alongside Male, Female and Other in all three requested places:
+   - `templates/billing/student_form.html`: student create/edit dropdown with selected-value preservation.
+   - `GENDER_OPTIONS` in `modules/leads/routes.py`: shared lead-form choices.
+   - `modules/reports/routes.py`: import workbook validation on `Students Data!E2:E5000`.
+
+   Tests cover rendered selections and the generated import workbook. Production checks confirmed the forms and template for two institutes. The Flask-side request is complete; **Django's own feature setting was not changed**. The other intake and portal requirements remain open.
 
 ## 3. Student portal activation and reset (needed before we switch on activation)
 Today, enabling the portal and resetting its password both set the password to the **student code** (F-005). Django won't copy `portal_enabled = 1` for new students until your team confirms a safe flow:

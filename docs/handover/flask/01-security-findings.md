@@ -4,15 +4,21 @@
 
 A read-only review of the live Flask ERP (`naveenlakshman/attnandbilling`), ranked by severity. The Django project **never changes the Flask repo**. These findings are handed to you to fix in your own way and release process. The fix we suggest for F-001 to F-004 is [02 · FLASK-FIX-001](02-FLASK-FIX-001-export-allowlist.md).
 
+## Flask delivery update · 25 December 2026
+
+**F-001–F-004 are fixed and deployed in PR #9 (`abc64db`). F-005 remains open and was outside that release.** The descriptions and old line numbers below document the original review, rather than current export behavior.
+
+Both export endpoints now share `services/data_exports.py`: 17 approved tables, explicit safe columns, written ownership filters, fresh active-admin/membership checks, formula-safe cells and mandatory audit logging. Staff/support sessions, unresolved or fallback tenants, unknown tables and mismatched tenant sessions receive no export. See [07 · Release evidence](07-implementation-status.md).
+
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| F-001 | **CRITICAL** | "Export all tables" exports every institute's rows for tables it can't filter, including platform-owner password hashes | Reported to Naveen 2026-12-10 · suggested fix: [FLASK-FIX-001](02-FLASK-FIX-001-export-allowlist.md) |
-| F-002 | HIGH | Both export features include password hashes and public document tokens for the admin's own institute | Fixed by FLASK-FIX-001 (column allow-list) |
-| F-003 | MEDIUM | Exported CSV and Excel cells aren't protected against formula injection | Fixed by FLASK-FIX-001 |
-| F-004 | MEDIUM (to verify) | Exports fall back to institute 1 (Global IT) when the current institute can't be resolved | Check during FLASK-FIX-001 |
-| F-005 | HIGH (to verify) | A student's portal password is their student code until they first log in, so anyone who knows the code can take over the account | Added 2026-12-11 · suggested fix below |
+| F-001 | **CRITICAL** | "Export all tables" exports every institute's rows for tables it can't filter, including platform-owner password hashes | Fixed and production-verified 2026-12-25 · PR #9 · allow-list and tenant ownership filters |
+| F-002 | HIGH | Both export features include password hashes and public document tokens for the admin's own institute | Fixed and production-verified 2026-12-25 · explicit safe columns |
+| F-003 | MEDIUM | Exported CSV and Excel cells aren't protected against formula injection | Fixed and production-verified 2026-12-25 · CSV/Excel cell escaping |
+| F-004 | MEDIUM (to verify) | Exports fall back to institute 1 (Global IT) when the current institute can't be resolved | Fixed and verified 2026-12-25 · unresolved/fallback and mismatched tenants refused |
+| F-005 | HIGH (to verify) | A student's portal password is their student code until they first log in, so anyone who knows the code can take over the account | Open · outside PR #9 · safe activation/reset remains outstanding |
 
-All findings are from code at commit `b50fe4f` (2026-12-10) on `main`. **Checked again on 11 Dec 2026:** the same functions exist on the branch that appears to run in production (`codex/final-exam-improvement`, see item 05), so the findings still apply. Line numbers refer to `main`. The table lists were verified against the production schema on 11 Dec.
+**Original review context:** all findings are from code at commit `b50fe4f` (2026-12-10) on `main`. **Checked again on 11 Dec 2026:** the same functions exist on the branch that appears to run in production (`codex/final-exam-improvement`, see item 05), so the findings still apply. Line numbers refer to `main`. The table lists were verified against the production schema on 11 Dec.
 
 ---
 

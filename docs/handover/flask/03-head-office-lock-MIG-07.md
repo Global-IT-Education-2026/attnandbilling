@@ -3,6 +3,12 @@
 **For:** the Flask team · **Owner of the change:** the Flask team · **Django-side ticket:** MIG-07 (spec, acceptance tests, verification only)
 **Basis:** ADR-0006, condition 2, accepted by Naveen on 10 Dec 2026: *"student, course and billing editing in Flask is locked for Head Office from 1 April."*
 
+## Flask delivery update · 25 December 2026
+
+**Open; not implemented, scheduled or activated by PR #9.** The completed release covered export security and the gender option. It did not change Head Office write access, Cashfree posting, fee reminders or portal billing links.
+
+The dates and acceptance tests below remain cut-over requirements. Export verification is not acceptance of the April migration lock. See [07 · Outstanding work](07-implementation-status.md).
+
 ## Dates we depend on
 | Date | Milestone |
 |---|---|

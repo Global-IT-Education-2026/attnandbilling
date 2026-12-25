@@ -3,6 +3,16 @@
 **From:** the Global IT ERP (Django) project · **Sent by:** Naveen Lakshman · **Added:** 11 December 2026
 **Questions, plus one request (7).** The answers decide what we read for the 1 April 2027 billing cut-over.
 
+## Flask delivery update · 25 December 2026
+
+**PR #9 is merged and deployed; complete production-source reconciliation remains open.** The release checkout was `main` at `abc64dbe16b3746ef3d82745671a4924a138a7d6`.
+
+The released revision is `global-it-erp-production-handover-pr9-abc64db`, image digest `sha256:5daf30b065c34a5f2a14f193fd6bebeb5271774b9980c46d3e536c5ca87198a4`. A hash-guarded overlay on the previous pinned production image preserved production-only functionality. This does **not** establish that a complete rebuild from `main` reproduces every deployed file.
+
+No migration was required or applied. Runtime settings, secret references, networking and existing scheduled jobs were preserved. Finance/admissions semantics, the complete schema inventory and remaining production-only code still need reconciliation before request 7 can be closed. See [07 · Release evidence](07-implementation-status.md).
+
+The branch names, counts and commit below are the **11 December snapshot**, not a current branch inventory.
+
 ## What we found
 Naveen exported the production database structure on 11 Dec 2026 (structure only, no rows). It has **152 tables**:
 - **112** come from the code on `main` (`b50fe4f`).
