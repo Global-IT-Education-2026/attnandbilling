@@ -21,6 +21,8 @@ def lookup_pincode(pincode):
     try:
         response = requests.get(
             'https://api.postalpincode.in/pincode/' + pincode,
+            headers={'Accept': 'application/json',
+                     'User-Agent': 'GlobalIT-ERP/1.0 (Postal PIN lookup)'},
             timeout=(3, 5), allow_redirects=False,
         )
         if response.status_code != 200:
