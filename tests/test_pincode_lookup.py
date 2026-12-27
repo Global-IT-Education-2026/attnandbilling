@@ -37,6 +37,8 @@ def test_post_office_choices_are_normalized_deduplicated_and_sorted(provider, wr
     assert choices[0] == dict(name='Bangalore G.P.O.', locality='Bangalore G.P.O.',
                              city='Bangalore', state='Karnataka', branch_type='Head Post Office')
     get.assert_called_once_with('https://api.postalpincode.in/pincode/560001',
+                                headers={'Accept': 'application/json',
+                                         'User-Agent': 'GlobalIT-ERP/1.0 (Postal PIN lookup)'},
                                 timeout=(3, 5), allow_redirects=False)
 
 
