@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const html=fs.readFileSync(path.join(__dirname,'../templates/billing/receivables.html'),'utf8');
-const start=html.indexOf('function generateMessage(');
+const start=html.indexOf('function appendPaymentLink(');
 const end=html.indexOf('async function logReminder(',start);
 const context={COMPANY_NAME:'Test Institute',CONTACT_NUMBER:'9999999999'};
 vm.createContext(context);
@@ -32,4 +32,13 @@ test('edited reminders keep the full name across copy, WhatsApp and SMS',()=>{
   field.value='Annual fee is due.';context.currentReminder.studentName='Ann';
   assert.ok(context.getReminderMessage().startsWith('Dear Ann,'));
   field.value='';assert.equal(context.getReminderMessage(),'');
+});
+
+test('payment link reminders append once and preserve edited text',()=>{
+  const url='https://example.test/pay/signed';
+  const message='Dear Mary Ann, please pay.';
+  const once=context.appendPaymentLink(message,url);
+  assert.equal(once,message+'\nPay online: '+url);
+  assert.equal(context.appendPaymentLink(once,url),once);
+  assert.equal(context.appendPaymentLink(message,''),message);
 });

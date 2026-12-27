@@ -1,6 +1,6 @@
 # Flask handover · Implementation status
 
-**Updated:** 25 December 2026. This record covers the export/gender release and identifies remaining handover work.
+**Updated:** 27 December 2026. This record preserves the export/gender release history and adds the item 05 reconciliation review.
 
 ## Status by item
 
@@ -16,7 +16,7 @@
 | Historical export access / credential rotation | Open | The release did not investigate historical access or rotate credentials |
 | Item 03: April Head Office lock | Open | Write blocking, payment/reminder changes, portal links and acceptance remain outstanding |
 | Item 04: one-way copy | Open | Mappings, supported side effects, grants, sync, daily comparison and staging acceptance remain outstanding |
-| Item 05: deployed code/schema | Partially answered | This release is recorded; full source reconciliation and finance/admissions answers remain open |
+| Item 05: deployed code/schema | Audit completed for the billing subset; fixes proposed, not deployed | [Item 08](08-item05-billing-reconciliation.md) records the current baseline, billing fixes and remaining source/workflow differences |
 | Other item 06 intake decisions | Open | Labels/mappings, blanks across every output, lead conversion and admissions semantics remain outstanding |
 
 ## F-005 decision · 25 December 2026
@@ -30,7 +30,13 @@ Naveen confirmed that existing student email addresses in the database are incor
 - Naveen will communicate the blocker in [Global-IT-Education-2026/global-it-erp](https://github.com/Global-IT-Education-2026/global-it-erp). This task has not posted an issue, comment or change there.
 - Django-side portal activation remains blocked pending a safe agreed flow. No implementation or release date is committed.
 
-## Merged change and production release
+## Current baseline and item 05 review
+
+The audited production revision is now `global-it-erp-production-postal-pr12-9caf7d9`, image digest `sha256:1c698e93b8240c8c6608118ae7ca6e0e1f46e9d03040537b8b29e10daa1e0b6f`. PIN lookup and its header compatibility fix were deployed through the PR #12/#13 work. Main at the start of this audit is `257f78a`.
+
+The new `codex/item05-billing-reconciliation` branch proposes billing ownership/branch fixes and preservation of the deployed booking/payment UI. It is not deployed and does not close all production-source gaps. See [08](08-item05-billing-reconciliation.md) for the evidence, finance/admissions answers and deferred work. F-005 remains on hold.
+
+## Historical PR #9 release evidence
 
 - Repository: [Global-IT-Education-2026/attnandbilling](https://github.com/Global-IT-Education-2026/attnandbilling).
 - Pull request: [#9](https://github.com/Global-IT-Education-2026/attnandbilling/pull/9), merged to `main` as `abc64dbe16b3746ef3d82745671a4924a138a7d6`.

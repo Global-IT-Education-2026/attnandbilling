@@ -14,12 +14,21 @@ function setup(amount) {
   const input = {value: amount, addEventListener() {}, focus() {}};
   const fields = {'manual-receipt-form': manual, 'cashfree-payment-form': online,
     'amount_received': input, 'receipt_date': {}};
+  const offlinePanel = {hidden:false};
+  const onlinePanel = {hidden:true};
+  const help = {textContent:''};
+  fields['offline-payment-panel'] = offlinePanel;
+  fields['online-payment-panel'] = onlinePanel;
+  fields['payment-mode-help'] = help;
+  const buttons = ['offline','online'].map(mode=>({dataset:{paymentMode:mode},listeners:{},
+    classList:{toggle(){}},attributes:{},setAttribute(k,v){this.attributes[k]=v;},
+    addEventListener(event,fn){this.listeners[event]=fn;}}));
   const alerts = [];
   vm.runInNewContext(script, {
-    document: {getElementById(id) { return fields[id]; }, querySelector() { return online; }},
+    document: {getElementById(id) { return fields[id]; }, querySelector() { return online; }, querySelectorAll() { return buttons; }},
     Date, alert(message) { alerts.push(message); },
   });
-  return {manual, online, alerts};
+  return {manual, online, alerts, buttons, offlinePanel, onlinePanel, help};
 }
 
 test('manual receipt validation does not attach to the online checkout form', () => {
@@ -41,3 +50,16 @@ for (const amount of ['0', '-10', '1000.01']) {
     assert.equal(page.alerts.length, 1);
   });
 }
+
+test('production payment tabs preserve independent manual and online forms',()=>{
+  const page=setup('250');
+  page.buttons[1].listeners.click();
+  assert.equal(page.offlinePanel.hidden,true);
+  assert.equal(page.onlinePanel.hidden,false);
+  assert.equal(page.buttons[1].attributes['aria-selected'],'true');
+  assert.match(page.help.textContent,/Cashfree/);
+  page.buttons[0].listeners.click();
+  assert.equal(page.offlinePanel.hidden,false);
+  assert.equal(page.onlinePanel.hidden,true);
+  assert.equal(page.online.listeners.submit,undefined);
+});

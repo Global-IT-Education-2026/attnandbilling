@@ -66,6 +66,12 @@ def seed(c,mysql=False):
       "INSERT INTO installment_plans(id,invoice_id,installment_no,due_date,amount_due,created_at) VALUES(1,1,1,'2026-04-01',4000,'2026-04-01'),(2,1,2,'2026-05-01',6000,'2026-04-01')",
       "INSERT INTO institute_settings(institute_id,receipt_prefix,created_at) VALUES(7,'AUD/RCP','2026-04-01')"]
     for statement in statements:c.execute(statement)
+    membership_sql = "CREATE TABLE institute_memberships (institute_id BIGINT,user_id BIGINT,membership_role VARCHAR(40),is_active INTEGER,PRIMARY KEY(institute_id,user_id))"
+    if mysql:
+        with c._conn.cursor() as cur:cur.execute(membership_sql)
+    else:c.execute(membership_sql)
+    c.execute("INSERT INTO institute_memberships VALUES (7,10,'institute_admin',1),(7,11,'staff',1),(8,80,'institute_admin',1)")
+
     if mysql:
         migration(c)
     else:init_sqlite_schema(c)

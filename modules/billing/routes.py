@@ -1,5 +1,5 @@
 from services import finance_ledger as ledger
-from flask import Blueprint, render_template, request, session, redirect, url_for, flash, Response, jsonify, current_app
+from flask import Blueprint, render_template, request, session, redirect, url_for, flash, Response, jsonify, current_app, g
 from datetime import date, datetime, timedelta
 import calendar
 import logging
@@ -18,6 +18,8 @@ import hashlib
 from services.storage import get_storage_service
 from services.tenant_context import get_current_institute_id
 from services.document_numbers import allocate_document_number
+from services.invoice_form import load_booking_branches, require_booking_branch
+from services.billing_scope import scoped_billing, require_branch
 from services.student_messages import registration_message, invoice_message, receipt_message, personalize_student_message
 from services import cashfree, payment_links
 from services.subscriptions import (
@@ -647,6 +649,10 @@ billing_bp = Blueprint("billing", __name__)
 from modules.billing.cashfree_routes import register_cashfree_routes
 register_cashfree_routes(billing_bp)
 logger = logging.getLogger(__name__)
+
+
+def _billing_access(**options):
+    return scoped_billing(lambda: get_conn(), lambda: get_current_institute_id(), **options)
 
 
 @billing_bp.route('/student/<int:student_id>/toggle-portal', methods=['POST'])
@@ -2583,6 +2589,7 @@ def pincode_lookup():
 
 @billing_bp.route("/student/new", methods=["GET", "POST"])
 @login_required
+@_billing_access(branch_form='branch_id')
 def student_new():
     conn = get_conn()
     cur = conn.cursor()
@@ -3090,6 +3097,7 @@ def student_new():
 
 @billing_bp.route("/student/<int:student_id>/edit", methods=["GET", "POST"])
 @login_required
+@_billing_access(resource='students', parameter='student_id', branch_limited=True, branch_form='branch_id')
 def student_edit(student_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -3511,37 +3519,33 @@ def student_save_signature(student_id):
 
 @billing_bp.route("/student/<int:student_id>/batches-available")
 @login_required
+@_billing_access(resource='students', parameter='student_id', branch_limited=True)
 def student_batches_available(student_id):
-    """Return active batches not already enrolled by this student (JSON)."""
+    """List active batches for the owned student's own institute and branch."""
     conn = get_conn()
-    cur = conn.cursor()
-    # Get student's branch first
-    cur.execute("SELECT branch_id FROM students WHERE id = ?", (student_id,))
-    row = cur.fetchone()
-    if not row:
+    try:
+        inst = g.billing_institute_id
+        row = conn.execute('SELECT branch_id FROM students WHERE id=? AND institute_id=?',
+                           (student_id, inst)).fetchone()
+        if not row:
+            return jsonify(batches=[]), 404
+        rows = conn.execute('''
+            SELECT b.id,b.batch_name,b.start_time,b.end_time,c.course_name,br.branch_name
+            FROM batches b JOIN branches br ON br.id=b.branch_id AND br.institute_id=?
+            LEFT JOIN courses c ON c.id=b.course_id AND c.institute_id=br.institute_id
+            WHERE b.status='active' AND br.is_active=1 AND b.branch_id=?
+              AND (b.course_id IS NULL OR c.id IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM student_batches sb
+                WHERE sb.student_id=? AND sb.batch_id=b.id AND sb.status='active')
+            ORDER BY b.batch_name
+        ''', (inst,row['branch_id'],student_id)).fetchall()
+        return jsonify(batches=[dict(r) for r in rows])
+    finally:
         conn.close()
-        return jsonify({"batches": []})
-    branch_id = row["branch_id"]
-    cur.execute("""
-        SELECT b.id, b.batch_name, b.start_time, b.end_time,
-               c.course_name, br.branch_name
-        FROM batches b
-        LEFT JOIN courses c ON b.course_id = c.id
-        LEFT JOIN branches br ON b.branch_id = br.id
-        WHERE b.status = 'active'
-          AND b.branch_id = ?
-          AND b.id NOT IN (
-              SELECT batch_id FROM student_batches
-              WHERE student_id = ? AND status = 'active'
-          )
-        ORDER BY b.batch_name
-    """, (branch_id, student_id))
-    batches = [dict(r) for r in cur.fetchall()]
-    conn.close()
-    return jsonify({"batches": batches})
 
 @billing_bp.route("/student/<int:student_id>/add-to-batch", methods=["POST"])
 @login_required
+@_billing_access(resource='students', parameter='student_id', branch_limited=True)
 def student_add_to_batch(student_id):
     """Enroll student in a batch."""
     conn = get_conn()
@@ -3550,7 +3554,7 @@ def student_add_to_batch(student_id):
         conn.close()
         return jsonify(error='Use the admission module assignment workflow to preserve training history.',url='/accuracy/'),409
 
-    cur.execute("SELECT id, full_name, student_code FROM students WHERE id = ?", (student_id,))
+    cur.execute("SELECT id, full_name, student_code FROM students WHERE id = ? AND institute_id = ?", (student_id, g.billing_institute_id))
     student = cur.fetchone()
     if not student:
         conn.close()
@@ -3561,11 +3565,21 @@ def student_add_to_batch(student_id):
         conn.close()
         return jsonify({"success": False, "error": "No batch selected"}), 400
 
-    cur.execute("SELECT id, batch_name, branch_id FROM batches WHERE id = ? AND status = 'active'", (batch_id,))
+    cur.execute("""SELECT b.id,b.batch_name,b.branch_id FROM batches b
+        JOIN branches br ON br.id=b.branch_id AND br.institute_id=? AND br.is_active=1
+        LEFT JOIN courses c ON c.id=b.course_id AND c.institute_id=br.institute_id
+        WHERE b.id=? AND b.status='active' AND (b.course_id IS NULL OR c.id IS NOT NULL)""",
+        (g.billing_institute_id,batch_id))
     batch = cur.fetchone()
     if not batch:
         conn.close()
         return jsonify({"success": False, "error": "Batch not found or inactive"}), 404
+
+    try:
+        require_branch(conn, g.billing_institute_id, batch['branch_id'], g.billing_actor)
+    except Exception:
+        conn.close()
+        raise
 
     # Check for duplicate active enrollment
     cur.execute("SELECT id FROM student_batches WHERE student_id = ? AND batch_id = ? AND status = 'active'",
@@ -4618,8 +4632,8 @@ def course_edit(id):
             cur.execute("""
                 UPDATE certificates
                 SET snapshot_course_duration = ?
-                WHERE course_id = ? AND (snapshot_course_duration IS NULL OR TRIM(snapshot_course_duration) = '')
-            """, (dur_text, id))
+                WHERE course_id = ? AND institute_id = ? AND (snapshot_course_duration IS NULL OR TRIM(snapshot_course_duration) = '')
+            """, (dur_text, id, current_inst))
 
         conn.commit()
         conn.close()
@@ -4736,6 +4750,7 @@ def course_toggle_website(id):
 
 @billing_bp.route("/invoices")
 @login_required
+@_billing_access()
 def invoices():
     search = request.args.get("search", "").strip()
 
@@ -4854,6 +4869,7 @@ def invoices():
 
 @billing_bp.route("/invoice/<int:invoice_id>")
 @login_required
+@_billing_access(resource='invoices', parameter='invoice_id')
 def invoice_view(invoice_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -4881,7 +4897,7 @@ def invoice_view(invoice_id):
             branches.address AS branch_address
         FROM invoices
         JOIN students ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
-        LEFT JOIN branches ON invoices.branch_id = branches.id
+        LEFT JOIN branches ON invoices.branch_id = branches.id AND branches.institute_id = invoices.institute_id
         WHERE invoices.id = ? AND students.institute_id = ?
     """, (invoice_id, get_current_institute_id(default=1)))
     invoice = cur.fetchone()
@@ -4934,10 +4950,10 @@ def invoice_view(invoice_id):
             receipts.created_by,
             users.full_name AS created_by_name
         FROM receipts
-        JOIN users ON receipts.created_by = users.id
-        WHERE receipts.invoice_id = ?
+        LEFT JOIN users ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
+        WHERE receipts.invoice_id = ? AND receipts.institute_id = ?
         ORDER BY receipts.id DESC
-    """, (invoice_id,))
+    """, (invoice_id, g.billing_institute_id))
     payments = cur.fetchall()
 
     # Calculate totals
@@ -4945,8 +4961,8 @@ def invoice_view(invoice_id):
         SELECT
             IFNULL(SUM(amount_received), 0) AS total_paid
         FROM receipts
-        WHERE invoice_id = ?
-    """, (invoice_id,))
+        WHERE invoice_id = ? AND institute_id = ?
+    """, (invoice_id, g.billing_institute_id))
     paid_result = cur.fetchone()
     total_paid = float(paid_result["total_paid"] or 0) if paid_result else 0.0
 
@@ -4955,8 +4971,8 @@ def invoice_view(invoice_id):
         SELECT
             IFNULL(SUM(amount_written_off), 0) AS total_written_off
         FROM bad_debt_writeoffs
-        WHERE invoice_id = ?
-    """, (invoice_id,))
+        WHERE invoice_id = ? AND institute_id = ?
+    """, (invoice_id, g.billing_institute_id))
     writeoff_result = cur.fetchone()
     total_written_off = float(writeoff_result["total_written_off"] or 0) if writeoff_result else 0.0
 
@@ -5018,6 +5034,7 @@ def invoice_view(invoice_id):
 
 @billing_bp.route("/invoice/<int:invoice_id>/print")
 @login_required
+@_billing_access(resource='invoices', parameter='invoice_id')
 def invoice_print(invoice_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -5044,7 +5061,7 @@ def invoice_print(invoice_id):
             branches.address AS branch_address
         FROM invoices
         JOIN students ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
-        LEFT JOIN branches ON invoices.branch_id = branches.id
+        LEFT JOIN branches ON invoices.branch_id = branches.id AND branches.institute_id = invoices.institute_id
         WHERE invoices.id = ? AND students.institute_id = ?
     """, (invoice_id, get_current_institute_id(default=1)))
     invoice = cur.fetchone()
@@ -5097,10 +5114,10 @@ def invoice_print(invoice_id):
             receipts.created_by,
             IFNULL(users.full_name, 'System') AS created_by_name
         FROM receipts
-        LEFT JOIN users ON receipts.created_by = users.id
-        WHERE receipts.invoice_id = ?
+        LEFT JOIN users ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
+        WHERE receipts.invoice_id = ? AND receipts.institute_id = ?
         ORDER BY receipts.id DESC
-    """, (invoice_id,))
+    """, (invoice_id, g.billing_institute_id))
     payments = cur.fetchall()
 
     # Calculate totals
@@ -5108,8 +5125,8 @@ def invoice_print(invoice_id):
         SELECT
             IFNULL(SUM(amount_received), 0) AS total_paid
         FROM receipts
-        WHERE invoice_id = ?
-    """, (invoice_id,))
+        WHERE invoice_id = ? AND institute_id = ?
+    """, (invoice_id, g.billing_institute_id))
     paid_result = cur.fetchone()
     total_paid = float(paid_result["total_paid"] or 0) if paid_result else 0.0
 
@@ -5148,6 +5165,7 @@ def invoice_print(invoice_id):
 @billing_bp.route("/installment/<int:installment_id>/edit", methods=["POST"])
 @login_required
 @admin_required
+@_billing_access(resource='installment_plans', parameter='installment_id')
 def installment_edit(installment_id):
     conn = None
     try:
@@ -5307,6 +5325,7 @@ def _resolve_invoice_item_course_id(cur, raw_course_id, description, institute_i
 
 @billing_bp.route("/invoice/new", methods=["GET", "POST"])
 @login_required
+@_billing_access(resource='students', parameter='student_id', branch_form='invoice_branch_id')
 def invoice_new():
     student_full_name = None
     
@@ -5356,28 +5375,7 @@ def invoice_new():
                 flash("Selected student not found.", "danger")
                 return redirect(url_for("billing.invoice_new"))
 
-            branch_id = student["branch_id"]
-            if ledger.available(conn):
-                branch_id=request.form.get('invoice_branch_id',type=int)
-                if not branch_id or not conn.execute('SELECT id FROM branches WHERE id=? AND institute_id=?',(branch_id,current_inst)).fetchone():
-                    raise ValueError('Choose the invoice booking branch explicitly. New admissions preserve this origin independently of training location.')
-
-
-            if not branch_id:
-                cur.execute(
-                    "SELECT id FROM branches WHERE institute_id = ? AND is_active = 1 LIMIT 1",
-                    (current_inst,)
-                )
-                fallback_branch = cur.fetchone()
-                if fallback_branch:
-                    branch_id = fallback_branch["id"]
-                    cur.execute(
-                        "UPDATE students SET branch_id = ? WHERE id = ?",
-                        (branch_id, student_id)
-                    )
-                else:
-                    flash("Selected student does not have a branch assigned.", "danger")
-                    return redirect(url_for("billing.invoice_new"))
+            branch_id = require_booking_branch(conn, current_inst, request.form.get('invoice_branch_id'))
 
             if student["status"] != "active":
                 try:
@@ -5733,7 +5731,7 @@ def invoice_new():
         ORDER BY course_name ASC
     """, (current_inst,))
     courses = cur.fetchall()
-    admission_branches=[dict(r) for r in conn.execute('SELECT id,branch_name FROM branches WHERE institute_id=? ORDER BY branch_name',(current_inst,)).fetchall()]
+    admission_branches = load_booking_branches(conn, current_inst, g.billing_actor)
 
     conn.close()
     today = datetime.today().strftime("%Y-%m-%d")
@@ -5771,6 +5769,7 @@ def invoice_new():
 @billing_bp.route("/invoice/<int:invoice_id>/edit", methods=["GET", "POST"])
 @login_required
 @admin_required
+@_billing_access(resource='invoices', parameter='invoice_id')
 def invoice_edit(invoice_id):
     conn = get_conn()
     if ledger.available(conn):
@@ -6239,6 +6238,7 @@ def invoice_edit(invoice_id):
 
 @billing_bp.route("/receipts")
 @login_required
+@_billing_access()
 def receipts():
     search = request.args.get("search", "").strip()
     stats_date_str = request.args.get("stats_date", "").strip()
@@ -6268,8 +6268,8 @@ def receipts():
             IFNULL(SUM(CASE WHEN receipts.payment_mode = 'upi' THEN receipts.amount_received ELSE 0 END), 0) AS upi_amount,
             IFNULL(AVG(receipts.amount_received), 0) AS avg_amount
         FROM receipts
-        JOIN invoices i ON receipts.invoice_id = i.id
-        JOIN students s ON i.student_id = s.id
+        JOIN invoices i ON receipts.invoice_id = i.id AND receipts.institute_id = i.institute_id
+        JOIN students s ON i.student_id = s.id AND i.institute_id = s.institute_id
         WHERE parse_date(receipts.receipt_date) = ?
           AND s.institute_id = ?
     """, [stats_date.isoformat(), current_inst])
@@ -6286,8 +6286,8 @@ def receipts():
             IFNULL(SUM(CASE WHEN receipts.payment_mode = 'upi' THEN receipts.amount_received ELSE 0 END), 0) AS upi_amount,
             IFNULL(AVG(receipts.amount_received), 0) AS avg_amount
         FROM receipts
-        JOIN invoices i ON receipts.invoice_id = i.id
-        JOIN students s ON i.student_id = s.id
+        JOIN invoices i ON receipts.invoice_id = i.id AND receipts.institute_id = i.institute_id
+        JOIN students s ON i.student_id = s.id AND i.institute_id = s.institute_id
         WHERE parse_date(receipts.receipt_date) >= ? AND parse_date(receipts.receipt_date) <= ?
           AND s.institute_id = ?
     """, [first_day_of_month.isoformat(), today.isoformat(), current_inst])
@@ -6309,11 +6309,11 @@ def receipts():
         users.full_name AS created_by_name
     FROM receipts
     JOIN invoices
-        ON receipts.invoice_id = invoices.id
+        ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
     JOIN students
-        ON invoices.student_id = students.id
+        ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
     LEFT JOIN users
-        ON receipts.created_by = users.id
+        ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
     WHERE students.institute_id = ?
     """
 
@@ -6352,6 +6352,7 @@ def receipts():
 
 @billing_bp.route("/receipt/new", methods=["GET", "POST"])
 @login_required
+@_billing_access(resource='invoices', parameter='invoice_id', source='args', branch_form='collection_branch_id')
 def receipt_new():
     invoice_id = request.args.get("invoice_id", type=int)
     current_inst = get_current_institute_id(default=1)
@@ -6379,6 +6380,14 @@ def receipt_new():
             conn.close()
 
     if request.method == "POST":
+        try:
+            owned_invoice = conn.execute('SELECT branch_id FROM invoices WHERE id=? AND institute_id=?',
+                                         (invoice_id, current_inst)).fetchone()
+            if owned_invoice:
+                require_branch(conn, current_inst, owned_invoice['branch_id'], g.billing_actor)
+        except Exception:
+            conn.close()
+            raise
         try:
             now = datetime.now().isoformat(timespec="seconds")
 
@@ -6657,7 +6666,7 @@ def receipt_new():
     student_payment_url = payment_links.build_link(conn, current_inst, invoice_id)
 
     accuracy_ready = ledger.available(conn)
-    collection_branches = [dict(r) for r in conn.execute('SELECT id,branch_name FROM branches WHERE institute_id=?',(current_inst,)).fetchall()] if accuracy_ready else []
+    collection_branches = load_booking_branches(conn, current_inst, g.billing_actor) if accuracy_ready else []
     if accuracy_ready:
         t = ledger.totals(conn,current_inst,invoice_id)
         balance_amount = t['outstanding']/100
@@ -6681,6 +6690,7 @@ def receipt_new():
 @billing_bp.route("/receipt/<int:receipt_id>/edit", methods=["GET", "POST"])
 @login_required
 @admin_required
+@_billing_access(resource='receipts', parameter='receipt_id')
 def receipt_edit(receipt_id):
     conn = get_conn()
     if ledger.available(conn):
@@ -6880,6 +6890,7 @@ def receipt_edit(receipt_id):
 
 @billing_bp.route("/receipt/<int:receipt_id>")
 @login_required
+@_billing_access(resource='receipts', parameter='receipt_id')
 def receipt_view(receipt_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -6925,6 +6936,7 @@ def receipt_view(receipt_id):
 
 @billing_bp.route("/receipt/<int:receipt_id>/print")
 @login_required
+@_billing_access(resource='receipts', parameter='receipt_id')
 def receipt_print(receipt_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -6944,7 +6956,7 @@ def receipt_print(receipt_id):
         FROM receipts
         JOIN invoices ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
         JOIN students ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
-        LEFT JOIN users ON receipts.created_by = users.id
+        LEFT JOIN users ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
         WHERE receipts.id = ?
           AND students.institute_id = ?
     """, (receipt_id, get_current_institute_id(default=1)))
@@ -7014,7 +7026,7 @@ def _load_invoice_print_context(invoice_id, prepared_by_user_id=None):
                 branches.address AS branch_address
             FROM invoices
             JOIN students ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
-            LEFT JOIN branches ON invoices.branch_id = branches.id
+            LEFT JOIN branches ON invoices.branch_id = branches.id AND branches.institute_id = invoices.institute_id
             WHERE invoices.id = ?
         """, (invoice_id,))
         invoice = cur.fetchone()
@@ -7062,17 +7074,17 @@ def _load_invoice_print_context(invoice_id, prepared_by_user_id=None):
                 receipts.created_by,
                 IFNULL(users.full_name, 'System') AS created_by_name
             FROM receipts
-            LEFT JOIN users ON receipts.created_by = users.id
-            WHERE receipts.invoice_id = ?
+            LEFT JOIN users ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
+            WHERE receipts.invoice_id = ? AND receipts.institute_id = ?
             ORDER BY receipts.id DESC
-        """, (invoice_id,))
+        """, (invoice_id, invoice['institute_id']))
         payments = cur.fetchall()
 
         cur.execute("""
             SELECT IFNULL(SUM(amount_received), 0) AS total_paid
             FROM receipts
-            WHERE invoice_id = ?
-        """, (invoice_id,))
+            WHERE invoice_id = ? AND institute_id = ?
+        """, (invoice_id, invoice['institute_id']))
         paid_result = cur.fetchone()
         total_paid = float(paid_result["total_paid"] or 0) if paid_result else 0.0
 
@@ -7085,7 +7097,7 @@ def _load_invoice_print_context(invoice_id, prepared_by_user_id=None):
 
         prepared_by = "Administrator"
         if prepared_by_user_id:
-            cur.execute("SELECT full_name FROM users WHERE id = ?", (prepared_by_user_id,))
+            cur.execute("SELECT full_name FROM users WHERE id = ? AND institute_id = ?", (prepared_by_user_id, invoice['institute_id']))
             user_result = cur.fetchone()
             if user_result:
                 prepared_by = user_result["full_name"]
@@ -7134,7 +7146,7 @@ def receipt_public_download(token):
         FROM receipts
         JOIN invoices ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
         JOIN students ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
-        LEFT JOIN users ON receipts.created_by = users.id
+        LEFT JOIN users ON receipts.created_by = users.id AND users.institute_id = receipts.institute_id
         WHERE receipts.id = ?
     """, (receipt_id,))
     receipt = cur.fetchone()
@@ -7234,6 +7246,7 @@ def _send_invoice_sms_link(invoice_id, user_id=None, branch_id=None):
 
 @billing_bp.route("/invoice/<int:invoice_id>/send-sms", methods=["POST"])
 @login_required
+@_billing_access(resource='invoices', parameter='invoice_id')
 def invoice_send_sms(invoice_id):
     result = _send_invoice_sms_link(
         invoice_id,
@@ -7249,6 +7262,7 @@ def invoice_send_sms(invoice_id):
 
 @billing_bp.route("/receipt/<int:receipt_id>/send-sms", methods=["POST"])
 @login_required
+@_billing_access(resource='receipts', parameter='receipt_id')
 def receipt_send_sms(receipt_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -7328,6 +7342,7 @@ def receipt_send_sms(receipt_id):
 
 @billing_bp.route("/receivables")
 @login_required
+@_billing_access()
 def receivables():
     conn = get_conn()
     cur = conn.cursor()
@@ -7557,6 +7572,24 @@ def receivables():
     total_today_due = sum(float(row["balance_due"] or 0) for row in todays_dues)
     total_upcoming_due = sum(float(row["balance_due"] or 0) for row in upcoming_dues)
 
+    receivable_payment_links = {}
+    if payment_links.enabled(current_inst):
+        invoice_ids = {
+            int(row["invoice_id"])
+            for row in list(past_dues) + list(todays_dues) + list(upcoming_dues)
+            if row["invoice_id"] is not None
+        }
+        for invoice_id in invoice_ids:
+            try:
+                payment_url = payment_links.build_link(conn, current_inst, invoice_id)
+                if payment_url:
+                    receivable_payment_links[invoice_id] = payment_url
+            except cashfree.CashfreeError as exc:
+                logger.warning(
+                    "Could not create receivable payment link for invoice %s: %s",
+                    invoice_id, exc,
+                )
+
     # Expected receivables for the current month + next two months
     current_month_start = datetime.now().date().replace(day=1)
 
@@ -7712,6 +7745,7 @@ def receivables():
         branches=branches,
         branch_id=branch_id,
         reminder_stats=reminder_stats,
+        receivable_payment_links=receivable_payment_links,
         receivable_attendance_dates=receivable_attendance_dates,
         receivable_attendance_history=receivable_attendance_history,
         available_trainers=available_trainers,
@@ -7722,6 +7756,7 @@ def receivables():
 
 @billing_bp.route("/reminder/log", methods=["POST"])
 @login_required
+@_billing_access(resource='installment_plans', parameter='installment_id', source='json')
 def reminder_log():
     data = request.get_json()
     if not data:
@@ -7778,6 +7813,7 @@ def reminder_log():
 
 @billing_bp.route("/reminder/send-sms", methods=["POST"])
 @login_required
+@_billing_access(resource='installment_plans', parameter='installment_id', source='json')
 def reminder_send_sms():
     data = request.get_json()
     if not data:

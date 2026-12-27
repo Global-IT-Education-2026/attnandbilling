@@ -31,6 +31,43 @@
     box-shadow: 0 2px 8px rgba(0,0,0,0.04);
   }
 
+  .payment-mode-switch {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 10px;
+    border: 1px solid #d7deea;
+    border-radius: 10px;
+    background: #eef2f7;
+  }
+
+  .payment-mode-button {
+    min-width: 170px;
+    padding: 10px 18px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: #475569;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .payment-mode-button.active {
+    background: #ffffff;
+    color: #0d6efd;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
+  }
+
+  .payment-mode-help {
+    margin: 0 0 18px;
+    color: #64748b;
+    font-size: 14px;
+  }
+
+  .payment-panel[hidden] {
+    display: none !important;
+  }
+
   .receipt-form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -99,6 +136,17 @@
     .receipt-form-grid {
       grid-template-columns: 1fr;
     }
+
+    .payment-mode-switch {
+      display: flex;
+      width: 100%;
+    }
+
+    .payment-mode-button {
+      flex: 1;
+      min-width: 0;
+      padding: 10px 8px;
+    }
   }
 </style>
 
@@ -111,11 +159,38 @@
     </a>
   </div>
 
-  {% include 'billing/_cashfree_checkout.html' %}
+  <div class="payment-mode-switch" role="tablist" aria-label="Payment type">
+    <button
+      type="button"
+      id="offline-payment-tab"
+      class="payment-mode-button active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="offline-payment-panel"
+      data-payment-mode="offline">Offline Payment</button>
+    {% if cashfree_available %}
+    <button
+      type="button"
+      id="online-payment-tab"
+      class="payment-mode-button"
+      role="tab"
+      aria-selected="false"
+      aria-controls="online-payment-panel"
+      data-payment-mode="online">Online Payment</button>
+    {% endif %}
+  </div>
+  <p class="payment-mode-help" id="payment-mode-help">
+    Record a cash, UPI, card or bank payment already received.
+  </p>
 
+  <section
+    id="offline-payment-panel"
+    class="payment-panel"
+    role="tabpanel"
+    aria-labelledby="offline-payment-tab">
   <div class="receipt-form-card">
     <h3 class="h5 mb-2">Record a payment received</h3>
-    <p class="text-muted mb-4">Use this form for cash, UPI, card or bank payments you have already received.{% if cashfree_available %} Cashfree payments are recorded automatically after verification.{% endif %}</p>
+    <p class="text-muted mb-4">Use this form for cash, UPI, card or bank payments you have already received.</p>
     <form id="manual-receipt-form" method="POST" action="{{ url_for('billing.receipt_new', invoice_id=invoice.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="receipt-form-grid">
@@ -144,17 +219,17 @@
           <input type="text" value="₹ {{ "%.2f"|format(balance_amount or 0) }}" disabled class="form-control highlight-balance">
         </div>
 
+        <div class="form-group">
+          <label for="receipt_date">Receipt Date <span style="color: red;">*</span></label>
+          <input type="date" id="receipt_date" name="receipt_date" class="form-control" required>
+        </div>
+
         {% if accuracy_ready %}
         <input type="hidden" name="request_key" value="{{ request_key }}">
         <div class="form-group"><label>Collection branch</label><select class="form-control" name="collection_branch_id" required><option value="">Choose collection location</option>{% for b in collection_branches %}<option value="{{ b.id }}" {% if session.get('branch_id')==b.id %}selected{% endif %}>{{ b.branch_name }}</option>{% endfor %}</select></div>
         <div class="form-group"><label>Payment channel</label><select class="form-control" name="payment_channel"><option value="branch">Branch</option><option value="bank">Bank</option><option value="online">Online</option></select></div>
         <div class="form-group"><label>Payment reference (required for noncash)</label><input class="form-control" name="payment_reference" maxlength="150"></div>
         {% endif %}
-        <div class="form-group">
-          <label for="receipt_date">Receipt Date <span style="color: red;">*</span></label>
-          <input type="date" id="receipt_date" name="receipt_date" class="form-control" required>
-        </div>
-
         <div class="form-group">
           <label for="amount_received">Amount Received <span style="color: red;">*</span></label>
           <input
@@ -199,9 +274,46 @@
       </div>
     </form>
   </div>
+  </section>
+
+  {% if cashfree_available %}
+  <section
+    id="online-payment-panel"
+    class="payment-panel"
+    role="tabpanel"
+    aria-labelledby="online-payment-tab"
+    hidden>
+    {% include 'billing/_cashfree_checkout.html' %}
+  </section>
+  {% endif %}
 </div>
 
 <script>
+  const paymentModeButtons = document.querySelectorAll('[data-payment-mode]');
+  const offlinePaymentPanel = document.getElementById('offline-payment-panel');
+  const onlinePaymentPanel = document.getElementById('online-payment-panel');
+  const paymentModeHelp = document.getElementById('payment-mode-help');
+
+  function selectPaymentMode(mode) {
+    const online = mode === 'online' && onlinePaymentPanel;
+    offlinePaymentPanel.hidden = Boolean(online);
+    if (onlinePaymentPanel) {
+      onlinePaymentPanel.hidden = !online;
+    }
+    paymentModeButtons.forEach((button) => {
+      const selected = button.dataset.paymentMode === mode;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+    paymentModeHelp.textContent = online
+      ? 'Collect securely through Cashfree or share the student payment link.'
+      : 'Record a cash, UPI, card or bank payment already received.';
+  }
+
+  paymentModeButtons.forEach((button) => {
+    button.addEventListener('click', () => selectPaymentMode(button.dataset.paymentMode));
+  });
+
   document.getElementById('receipt_date').valueAsDate = new Date();
 
   const balanceAmount = {{ balance_amount or 0 }};

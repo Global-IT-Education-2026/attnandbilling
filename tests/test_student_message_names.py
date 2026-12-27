@@ -20,6 +20,12 @@ def test_invoice_receipt_and_manual_reminder_senders_use_authoritative_full_name
     from modules.billing import routes
     conn=sqlite3.connect(':memory:'); conn.row_factory=sqlite3.Row
     conn.executescript('''
+        CREATE TABLE branches (id INTEGER,institute_id INTEGER);
+        CREATE TABLE users (id INTEGER,institute_id INTEGER,role TEXT,branch_id INTEGER,can_view_all_branches INTEGER,is_active INTEGER);
+        CREATE TABLE institute_memberships (user_id INTEGER,institute_id INTEGER,membership_role TEXT,is_active INTEGER);
+        INSERT INTO branches VALUES (7,7),(8,8);
+        INSERT INTO users VALUES (7,7,'admin',7,1,1);
+        INSERT INTO institute_memberships VALUES (7,7,'institute_admin',1);
         CREATE TABLE students (id INTEGER,institute_id INTEGER,full_name TEXT,phone TEXT);
         CREATE TABLE invoices (id INTEGER,institute_id INTEGER,student_id INTEGER,branch_id INTEGER,invoice_no TEXT,total_amount REAL,sms_token TEXT,sms_sent_at TEXT);
         CREATE TABLE receipts (id INTEGER,institute_id INTEGER,invoice_id INTEGER,receipt_no TEXT,amount_received REAL,sms_token TEXT,sms_sent_at TEXT);
@@ -31,6 +37,7 @@ def test_invoice_receipt_and_manual_reminder_senders_use_authoritative_full_name
         INSERT INTO installment_plans VALUES (1,1),(2,2);
     ''')
     class Connection:
+        def execute(self,*args): return conn.execute(*args)
         def cursor(self): return conn.cursor()
         def commit(self): conn.commit()
         def close(self): pass
@@ -51,8 +58,8 @@ def test_invoice_receipt_and_manual_reminder_senders_use_authoritative_full_name
     assert response.status_code==200 and sent[-1][1]=='Dear Sujan H C,\nPlease pay Rs.750.'
     assert conn.execute('SELECT message_text FROM reminder_logs').fetchone()[0]==sent[-1][1]
     before=len(sent)
-    assert client.post('/billing/invoice/2/send-sms').status_code==302
-    assert client.post('/billing/receipt/2/send-sms').status_code==302
+    assert client.post('/billing/invoice/2/send-sms').status_code==404
+    assert client.post('/billing/receipt/2/send-sms').status_code==404
     assert client.post('/billing/reminder/send-sms',json=dict(installment_id=2,reminder_type='due_today',message_text='Pay now.')).status_code==404
     assert len(sent)==before
     conn.close()

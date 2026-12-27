@@ -1107,7 +1107,7 @@
     {% endif %}
 
     {% if mode == 'create' %}
-    <div class="modern-card"><label>Invoice booking branch (also the origin for new admissions)</label><select name="invoice_branch_id" required><option value="">Choose?</option>{% for b in admission_branches %}<option value="{{ b.id }}">{{ b.branch_name }}</option>{% endfor %}</select><label>Admission linkage</label><select name="admission_mode" required><option value="">Choose?</option><option value="new">New purchase: create one admission for each purchased course</option><option value="existing">Additional invoice: use existing admissions entered on the course rows</option></select><p>A DFA purchase creates one admission with Basics and Tally. For another invoice on the same purchase, choose existing admissions. Admission IDs are available in Admissions and financial history.</p></div>
+    {% include "billing/_invoice_admission_setup.html" %}
     {% endif %}
     <!-- Left Column -->
     <div class="form-main">
