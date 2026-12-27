@@ -464,14 +464,22 @@
           <label style="font-weight:700; font-size:15px; color:#333; margin-bottom:10px; display:block;">Address</label>
           <div class="student-form-grid" style="gap:14px;">
 
-            <!-- Row 1: Pincode + Locality -->
+            <!-- PIN lookup and post-office selection -->
             <div class="form-group" style="position:relative;">
               <label>Pincode <span style="color:#dc3545;">*</span></label>
-              <input type="text" id="pincode_field" name="pincode" maxlength="6" placeholder="6-digit pincode" required
+              <input type="text" id="pincode_field" name="pincode" maxlength="6" placeholder="6-digit pincode" required inputmode="numeric" pattern="[1-9][0-9]{5}"
+                     data-lookup-url="{{ url_for('billing.pincode_lookup') }}"
                      value="{% if student %}{{ student.pincode or '' }}{% elif form_data %}{{ form_data.get('pincode', '') }}{% endif %}"
                      style="padding-right:36px;">
               <span id="pincode_spinner" style="display:none;position:absolute;right:10px;top:36px;font-size:16px;">⏳</span>
-              <span id="pincode_status" style="font-size:12px;margin-top:4px;display:block;"></span>
+              <span id="pincode_status" role="status" aria-live="polite" style="font-size:12px;margin-top:4px;display:block;"></span>
+            </div>
+            <div class="form-group">
+              <label for="post_office_field">Post office</label>
+              <select id="post_office_field" aria-describedby="post_office_help" disabled>
+                <option value="">Enter a six-digit PIN code</option>
+              </select>
+              <small id="post_office_help">Choose a post office to fill the address below. You can also enter it manually.</small>
             </div>
             <div class="form-group">
               <label>Locality <span style="color:#dc3545;">*</span></label>
@@ -1372,67 +1380,6 @@ function forceSaveStudent() {
 })();
 </script>
 
-<script>
-(function () {
-  const pincodeInput = document.getElementById('pincode_field');
-  const spinner = document.getElementById('pincode_spinner');
-  const statusEl = document.getElementById('pincode_status');
-  const localityField = document.getElementById('locality_field');
-  const cityField = document.getElementById('city_field');
-  const stateField = document.getElementById('state_field');
-
-  if (!pincodeInput) return;
-
-  let lookupTimer = null;
-
-  pincodeInput.addEventListener('input', function () {
-    const val = this.value.replace(/\D/g, '').slice(0, 6);
-    this.value = val;
-
-    clearTimeout(lookupTimer);
-    statusEl.textContent = '';
-    statusEl.style.color = '';
-
-    if (val.length === 6) {
-      spinner.style.display = 'inline';
-      lookupTimer = setTimeout(function () { doLookup(val); }, 400);
-    } else {
-      spinner.style.display = 'none';
-    }
-  });
-
-  function doLookup(pincode) {
-    fetch('/billing/api/pincode-lookup?pincode=' + encodeURIComponent(pincode), {
-      method: 'GET',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' }
-    })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        spinner.style.display = 'none';
-        if (data.success) {
-          // Only fill fields that are currently empty, to avoid overwriting manual entries
-          if (data.locality && !localityField.value) localityField.value = data.locality;
-          if (data.city && !cityField.value) cityField.value = data.city;
-          if (data.state && stateField) {
-            // Select the matching state option (case-insensitive)
-            const opts = Array.from(stateField.options);
-            const match = opts.find(o => o.value.toLowerCase() === data.state.toLowerCase());
-            if (match && !stateField.value) stateField.value = match.value;
-          }
-          statusEl.textContent = '✓ ' + (data.city || '') + (data.state ? ', ' + data.state : '');
-          statusEl.style.color = '#198754';
-        } else {
-          statusEl.textContent = data.error || 'Pincode not found';
-          statusEl.style.color = '#dc3545';
-        }
-      })
-      .catch(function () {
-        spinner.style.display = 'none';
-        statusEl.textContent = 'Lookup failed — fill manually';
-        statusEl.style.color = '#dc3545';
-      });
-  }
-})();
-</script>
+<script src="{{ url_for('static', filename='js/pincode_lookup.js') }}"></script>
 
 {% endblock %}
