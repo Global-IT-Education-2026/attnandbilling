@@ -167,9 +167,6 @@ class Config:
     CASHFREE_PAYMENT_LINK_BASE_URL = os.environ.get("CASHFREE_PAYMENT_LINK_BASE_URL", "").strip()
     CASHFREE_PAYMENT_LINK_DAYS = max(1, min(int(os.environ.get("CASHFREE_PAYMENT_LINK_DAYS", "30")), 90))
 
-    # Google Maps (Geocoding / Pincode lookup)
-    GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY")
-
     # TinyMCE Rich Text Editor
     TINYMCE_API_KEY = os.environ.get("TINYMCE_API_KEY", "no-api-key")
 
