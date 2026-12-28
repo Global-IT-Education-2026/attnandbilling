@@ -1,5 +1,7 @@
 # Next agent handover: PR16 production exam repair and release
 
+For a complete prompt to paste into a new AI conversation, use [13-next-agent-copy-ready-prompt.md](13-next-agent-copy-ready-prompt.md). Read the approval boundaries below before continuing.
+
 ## Read first: authority and current stopping point
 
 The user merged PR16 and requested an audit of production exam records and differences from main, plus a repair/deployment plan with backups and rollback **for review**. Their latest request is to document this work so another AI agent can finish it. **This is not approval to change production or implement the proposed preparation PR.**
