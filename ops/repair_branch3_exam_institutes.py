@@ -118,7 +118,7 @@ class Database:
         return rows
 
 
-def _inspect(db, manifest, lock):
+def _inspect(db, manifest, lock, *, check_dependents=True):
     branch = db.rows("""SELECT b.id,b.institute_id FROM branches b
         JOIN institutes i ON i.id=b.institute_id WHERE b.id=%s""", (BRANCH,), lock)
     if len(branch) != 1 or branch[0]["institute_id"] != TARGET:
@@ -157,7 +157,7 @@ def _inspect(db, manifest, lock):
         expected_ids = {r["id"] for r in manifest[key]} if state == "pending" else set()
         if {r["id"] for r in bad} != expected_ids:
             raise RepairRefused("The branch mismatch set differs from the frozen approval.")
-    if state == "pending":
+    if state == "pending" and check_dependents:
         _require_no_dependents(db, manifest, lock)
     return state, current
 

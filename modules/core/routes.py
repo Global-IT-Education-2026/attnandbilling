@@ -1,4 +1,7 @@
 from services import finance_ledger as ledger
+from services.billing_scope import require_actor
+from modules.leads.services import followup_reminder_counts
+from werkzeug.exceptions import Forbidden
 from flask import Blueprint, abort, current_app, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta, timezone
@@ -170,9 +173,9 @@ def dashboard():
     conn = get_conn()
     cur = conn.cursor()
 
-    today = datetime.now().date().isoformat()
-    current_month = datetime.now().strftime("%Y-%m")
-    seven_days_later = (datetime.now().date() + timedelta(days=7)).isoformat()
+    today = datetime.now(IST).date().isoformat()
+    current_month = today[:7]
+    seven_days_later = (datetime.fromisoformat(today) + timedelta(days=7)).date().isoformat()
 
     # ── Revenue this month ──────────────────────────────────────
     cur.execute("""
@@ -249,6 +252,27 @@ def dashboard():
         WHERE institute_id = ? AND date(created_at) = ? AND is_deleted = 0
     """, [institute_id, today])
     today_new_leads = cur.fetchone()["cnt"]
+
+    cur.execute("SELECT COUNT(*) AS cnt FROM students WHERE institute_id = ? AND parse_date(joined_date) = ?",
+                [institute_id, today])
+    today_new_students = cur.fetchone()["cnt"]
+    cur.execute("""
+        SELECT COUNT(*) AS cnt FROM invoices i
+        JOIN students s ON s.id = i.student_id AND s.institute_id = i.institute_id
+        WHERE i.institute_id = ? AND parse_date(i.invoice_date) = ? AND i.status <> 'cancelled'
+    """, [institute_id, today])
+    today_invoices = cur.fetchone()["cnt"]
+    if ledger.available(conn):
+        today_cash = sum(int(row["amount"]) for row in ledger.cash_movements(conn, institute_id, today, today)) / 100
+    else:
+        cur.execute("""
+            SELECT COALESCE(SUM(r.amount_received), 0) AS total
+            FROM receipts r
+            JOIN invoices i ON i.id = r.invoice_id AND i.institute_id = r.institute_id
+            JOIN students s ON s.id = i.student_id AND s.institute_id = i.institute_id
+            WHERE r.institute_id = ? AND parse_date(r.receipt_date) = ?
+        """, [institute_id, today])
+        today_cash = float(cur.fetchone()["total"])
 
     # ── Past due installments ───────────────────────────────────
     cur.execute(f"""
@@ -397,6 +421,9 @@ def dashboard():
         leads_by_stage=leads_by_stage,
         conversion_rate=conversion_rate,
         today_new_leads=today_new_leads,
+        today_new_students=today_new_students,
+        today_invoices=today_invoices,
+        today_cash=today_cash,
         # Receivables
         past_dues=past_dues,
         todays_dues=todays_dues,
@@ -677,7 +704,7 @@ def sidebar_badges():
 
     today = datetime.now().date().isoformat()
 
-    leads_count = 0
+    followups = {"overdue": 0, "due_today": 0}
     billing_count = 0
     attendance_count = 0
     lms_count = 0
@@ -687,24 +714,12 @@ def sidebar_badges():
     conn = get_conn()
     cur = conn.cursor()
     try:
-        # 1. Leads Badge: count of active, non-deleted leads due today or overdue
-        if role == "admin" or can_view_all:
-            cur.execute("""
-                SELECT COUNT(*) AS cnt FROM leads
-                WHERE institute_id = ? AND status = 'active' AND is_deleted = 0
-                  AND next_followup_date IS NOT NULL
-                  AND parse_date(next_followup_date) <= ?
-            """, [institute_id, today])
-            leads_count = cur.fetchone()["cnt"]
-        else:
-            cur.execute("""
-                SELECT COUNT(*) AS cnt FROM leads
-                WHERE institute_id = ? AND assigned_to_id = ?
-                  AND status = 'active' AND is_deleted = 0
-                  AND next_followup_date IS NOT NULL
-                  AND parse_date(next_followup_date) <= ?
-            """, [institute_id, user_id, today])
-            leads_count = cur.fetchone()["cnt"]
+        try:
+            actor = require_actor(conn, get_current_institute_id())
+        except Forbidden:
+            actor = None
+        if actor:
+            followups = followup_reminder_counts(conn, institute_id, actor, datetime.now(IST).date().isoformat())
 
         # 2. Billing Badge: count of past due / today due installments
         if role == "admin" or can_view_all:
@@ -790,7 +805,8 @@ def sidebar_badges():
         conn.close()
 
     return jsonify({
-        "leads": leads_count,
+        "leads": followups["overdue"] + followups["due_today"],
+        "followups": followups,
         "billing": billing_count,
         "attendance": attendance_count,
         "lms": lms_count,

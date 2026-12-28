@@ -170,6 +170,36 @@
   {% include 'includes/fab_menu_main.html' %}
 {% endif %}
 
+{% if session.get('user_id') and request.blueprint != 'student_portal' %}
+<div class="toast-container position-fixed bottom-0 end-0 p-3">
+  <div class="toast" id="crm-followup-toast" role="status" aria-live="polite" aria-atomic="true">
+    <div class="toast-header">
+      <strong class="me-auto">Lead follow-ups</strong>
+      <button class="btn-close" type="button" data-bs-dismiss="toast" aria-label="Dismiss"></button>
+    </div>
+    <div class="toast-body">
+      <p class="mb-2" id="crm-followup-toast-count"></p>
+      <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal"
+              data-bs-target="#crm-followup-dialog">Review follow-ups</button>
+    </div>
+  </div>
+</div>
+<div class="modal fade" id="crm-followup-dialog" tabindex="-1" aria-labelledby="crm-followup-title" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title fs-5" id="crm-followup-title">Lead follow-ups</h2>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <a class="d-block mb-2" id="crm-followup-overdue" href="{{ url_for('leads.followups_today', tab='overdue') }}">Overdue</a>
+        <a class="d-block" id="crm-followup-today" href="{{ url_for('leads.followups_today', tab='today') }}">Due today</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
 {% if request.endpoint and (request.endpoint.startswith('billing.') or request.endpoint.startswith('baddebt.') or request.endpoint == 'certificates.admin_issue') %}
 <script src="https://cdn.jsdelivr.net/npm/tom-select/dist/js/tom-select.complete.min.js"></script>
@@ -262,6 +292,30 @@
     });
 
     // 4. Dynamic Sidebar Badge Updates
+    var followupsAnnounced = false;
+    function updateFollowupReminder(counts) {
+      var toast = document.getElementById('crm-followup-toast');
+      if (!toast || !counts) return;
+      var overdue = Number(counts.overdue);
+      var dueToday = Number(counts.due_today);
+      document.getElementById('crm-followup-overdue').textContent = overdue + ' overdue';
+      document.getElementById('crm-followup-today').textContent = dueToday + ' due today';
+      document.getElementById('crm-followup-toast-count').textContent =
+        overdue + ' overdue, ' + dueToday + ' due today';
+      if (followupsAnnounced || overdue + dueToday <= 0 || !window.bootstrap) return;
+      followupsAnnounced = true;
+      var scope = {{ [session.get('institute_id'), session.get('user_id')]|tojson }};
+      var day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata'}).format(new Date());
+      var key = 'erp-followup-reminder:' + scope.join(':');
+      try {
+        if (sessionStorage.getItem(key) === day) return;
+        sessionStorage.setItem(key, day);
+      } catch (err) {
+        // A browser without storage can still show one reminder per page.
+      }
+      window.bootstrap.Toast.getOrCreateInstance(toast).show();
+    }
+
     function loadSidebarBadges() {
       fetch('/api/sidebar-badges')
         .then(function(res) {
@@ -269,6 +323,8 @@
           return res.json();
         })
         .then(function(data) {
+          updateFollowupReminder(data.followups);
+
           // Leads Badge
           var leadsToggle = document.getElementById('badge-leads-toggle');
           var leadsSub = document.getElementById('badge-leads-followups');

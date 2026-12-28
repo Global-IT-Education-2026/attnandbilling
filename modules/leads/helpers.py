@@ -24,7 +24,9 @@ def get_lead_or_404_with_access(conn, lead_id: int, session_obj, include_deleted
     """
     from services.tenant_context import get_current_institute_id
 
-    current_institute_id = get_current_institute_id(default=1)
+    current_institute_id = get_current_institute_id()
+    if not current_institute_id or session_obj.get("institute_id") != current_institute_id:
+        return None, "forbidden"
     cur = conn.cursor()
 
     if include_deleted:
