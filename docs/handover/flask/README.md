@@ -27,9 +27,11 @@ PR #14 is merged into main and has not been deployed. [09 · Production feature 
 
 PR #15 is merged. [10 · Branch 3 exam institute repair](10-branch3-exam-institute-repair.md) records the approved 60-application / 53-attempt institute-only correction, local verification and safeguards. Production remains unchanged; F-005 stays on hold.
 
-## Branch 3 production release preparation
+## Branch 3 production release & completion · 28 December 2026
 
-PR #16 merged the local repair. [14 · Production exam preparation runbook](14-production-exam-preparation-runbook.md) records the production-targeted runner, CRM and report reconciliation, rehearsal evidence, and separate release gates. Production execution still requires review and approval.
+PR #16 merged the local repair; PR #17 added handover docs [11](11-production-exam-audit-release-plan.md), [12](12-next-agent-production-exam-handover.md) and [13](13-next-agent-copy-ready-prompt.md); PR #18 added the production runner and [14 · Production exam preparation runbook](14-production-exam-preparation-runbook.md); PR #19 added `--ip-type {private,public}` and the standalone index DDL.
+
+**Completed on 28 Dec 2026:** Both lookup indexes were added online, and all **113 `institute_id` stamps (`1 -> 2`)** were repaired atomically with verified **0 / 0** remaining mismatches. See [15 · Branch 3 production repair completion & next handover](15-branch3-production-repair-completion.md) for full verification evidence and tomorrow's Codex tasks. Web rollout of latest `main`, the `automatic-fee-reminders` `message_text` overflow fix, and **F-005** (still on hold) remain separate items.
 
 ## What we're asking for
 
