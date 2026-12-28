@@ -15,7 +15,19 @@
 
 </header>
 
-<!-- Alert Banner ───────────────────────────────────────── -->
+<section class="card mb-3" aria-labelledby="today-metrics">
+  <div class="card-body">
+    <h2 class="h6 mb-3" id="today-metrics">Today</h2>
+    <dl class="row row-cols-2 row-cols-md-4 mb-0">
+      <div class="col"><dt>New leads</dt><dd>{{ today_new_leads }}</dd></div>
+      <div class="col"><dt>New students</dt><dd>{{ today_new_students }}</dd></div>
+      <div class="col"><dt>Invoices</dt><dd>{{ today_invoices }}</dd></div>
+      <div class="col"><dt>Net collections</dt><dd>₹{{ "{:,.2f}".format(today_cash) }}</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- Pending leave requests -->
 {% if pending_leave_count > 0 %}
 <section class="alert-notice mb-4" aria-label="Pending Items Notice">
   <div class="d-flex align-items-center gap-3">

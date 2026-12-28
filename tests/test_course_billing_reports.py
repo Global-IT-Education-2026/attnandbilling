@@ -180,7 +180,18 @@ def test_pages_render_escape_student_names_and_do_not_expose_foreign_data(web, k
     assert response.headers['Cache-Control'] == 'private, no-store'
 
 
-def test_dashboard_exposes_both_reports(web):
+def test_dashboard_exposes_both_reports(web, connect):
+    conn = connect()
+    conn.executescript('''
+        CREATE TABLE users (id INTEGER PRIMARY KEY,institute_id INTEGER,role VARCHAR(20),
+                           branch_id INTEGER,can_view_all_branches INTEGER,is_active INTEGER);
+        CREATE TABLE institute_memberships (user_id INTEGER,institute_id INTEGER,
+                                           membership_role VARCHAR(30),is_active INTEGER);
+        INSERT INTO users VALUES (10,7,'admin',7,1,1);
+        INSERT INTO institute_memberships VALUES (10,7,'institute_admin',1);
+    ''')
+    conn.commit()
+    conn.close()
     _, client = web
     page = client.get('/reports/')
     assert page.status_code == 200

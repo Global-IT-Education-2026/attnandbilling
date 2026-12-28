@@ -106,7 +106,7 @@ def test_dashboard_rejects_cross_tenant_and_unknown_financial_owners(tmp_path, n
     for institute in [1, 7]:
         after = module.dashboard_for(app, institute, path)
         fields = (['revenue_this_month', 'expenses_this_month', 'total_bad_debt',
-                   'total_past_due', 'total_today_due', 'total_next7_due']
+                   'total_past_due', 'total_today_due', 'total_next7_due', 'today_invoices', 'today_cash']
                   if name == 'test_dashboard_tenant_isolation' else
                   ['total_invoices', 'total_sales', 'total_receipts', 'total_expenses',
                    'total_receivables', 'sales_data', 'receipts_data', 'expenses_data'])

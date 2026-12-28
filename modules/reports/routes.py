@@ -11,6 +11,7 @@ from db import get_conn, get_company_profile, log_activity
 from modules.core.utils import login_required, admin_required
 from werkzeug.security import generate_password_hash
 from datetime import datetime, timedelta, timezone
+from services.staff_feature_access import staff_feature_access
 from services.tenant_context import get_current_institute_id
 from services.subscriptions import lock_and_check_limit
 from modules.reports.course_billing import register_course_billing_reports
@@ -54,6 +55,7 @@ def _auto_enable_portal(student_id):
 @reports_bp.route("/")
 @login_required
 @admin_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
 def dashboard():
     """Analytics and Reports Dashboard"""
     conn = get_conn()
@@ -71,6 +73,7 @@ def dashboard():
         ("expenses", "Expenses"),
         ("expense_categories", "Expense Categories"),
         ("followups", "Followups"),
+        ("attendance_records", "Attendance Records"),
         ("installment_plans", "Installment Plans"),
         ("invoice_items", "Invoice Items"),
         ("activity_logs", "Activity Logs")
@@ -78,16 +81,26 @@ def dashboard():
     
     for table_name, display_name in tables:
         try:
-            if table_name in ("branches", "expenses", "invoices", "leads", "receipts", "students", "activity_logs", "expense_categories"):
+            if table_name in ("branches", "expenses", "invoices", "leads", "receipts", "students", "activity_logs", "expense_categories", "courses"):
                 cur.execute(f"SELECT COUNT(*) as count FROM {table_name} WHERE institute_id = ?", (current_inst,))
             elif table_name == "invoice_items":
                 cur.execute("SELECT COUNT(*) as count FROM invoice_items ii JOIN invoices inv ON inv.id = ii.invoice_id WHERE inv.institute_id = ?", (current_inst,))
             elif table_name == "followups":
-                cur.execute("SELECT COUNT(*) as count FROM followups f JOIN leads l ON l.id = f.lead_id WHERE l.institute_id = ?", (current_inst,))
+                cur.execute("SELECT COUNT(*) as count FROM followups f JOIN leads l ON l.id = f.lead_id AND l.institute_id = f.institute_id WHERE l.institute_id = ?", (current_inst,))
             elif table_name == "users":
-                cur.execute("SELECT COUNT(*) as count FROM users WHERE branch_id IN (SELECT id FROM branches WHERE institute_id = ?)", (current_inst,))
-            else:
-                cur.execute(f"SELECT COUNT(*) as count FROM {table_name}")
+                cur.execute("SELECT COUNT(*) as count FROM users WHERE institute_id = ?", (current_inst,))
+            elif table_name == "installment_plans":
+                cur.execute("""SELECT COUNT(*) AS count FROM installment_plans p
+                    JOIN invoices i ON i.id = p.invoice_id
+                    JOIN students s ON s.id = i.student_id AND s.institute_id = i.institute_id
+                    WHERE i.institute_id = ?""", (current_inst,))
+            elif table_name == "attendance_records":
+                cur.execute("""SELECT COUNT(*) AS count FROM attendance_records a
+                    JOIN students s ON s.id = a.student_id
+                    JOIN branches br ON br.id = a.branch_id AND br.institute_id = s.institute_id
+                    JOIN batches b ON b.id = a.batch_id AND b.branch_id = a.branch_id
+                                  AND b.institute_id = s.institute_id
+                    WHERE s.institute_id = ?""", (current_inst,))
             result = cur.fetchone()
             stats[table_name] = {
                 "name": display_name,

@@ -267,6 +267,12 @@ def test_verified_gateway_receipt_cannot_be_edited_through_manual_route(sandbox,
     order = create(sandbox)
     sandbox.remote[order]['order_status'] = 'PAID'
     receipt_id = verify(sandbox, order).json['receipt_id']
+    # The receipt edit route requires a fresh admin membership and owned branch.
+    execute(sandbox, "CREATE TABLE institute_memberships (user_id INTEGER, institute_id INTEGER, membership_role TEXT, is_active INTEGER)")
+    execute(sandbox, "INSERT INTO institute_memberships VALUES (10,1,'institute_admin',1)")
+    execute(sandbox, "CREATE TABLE branches (id INTEGER, institute_id INTEGER)")
+    execute(sandbox, "INSERT INTO branches VALUES (3,1)")
+    execute(sandbox, "UPDATE users SET role='admin' WHERE id=10")
     monkeypatch.setattr(routes, 'get_conn', sandbox.connect)
     monkeypatch.setattr(routes, 'get_current_institute_id', lambda **kwargs: 1)
     with sandbox.app.test_request_context(f'/billing/receipt/{receipt_id}/edit', method='POST'):

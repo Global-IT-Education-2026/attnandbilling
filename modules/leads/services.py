@@ -189,6 +189,21 @@ def get_next_stages(current_stage):
     return stage_flow.get(current_stage, [])
 
 
+def followup_reminder_counts(conn, institute_id, actor, today):
+    """Match the CRM follow-up view: admins see the institute, staff their own leads."""
+    scope = "" if actor["role"] == "admin" else " AND assigned_to_id = ?"
+    params = [today, today, institute_id, today]
+    if scope:
+        params.append(actor["id"])
+    row = conn.execute(f"""
+        SELECT COALESCE(SUM(CASE WHEN parse_date(next_followup_date) < ? THEN 1 ELSE 0 END), 0) AS overdue,
+               COALESCE(SUM(CASE WHEN parse_date(next_followup_date) = ? THEN 1 ELSE 0 END), 0) AS due_today
+        FROM leads WHERE institute_id = ? AND status = 'active' AND is_deleted = 0
+          AND parse_date(next_followup_date) <= ? {scope}
+    """, params).fetchone()
+    return {"overdue": int(row["overdue"]), "due_today": int(row["due_today"])}
+
+
 def log_lead_activity(conn, lead_id, user_id, action_type, description):
     from services.tenant_context import get_current_institute_id
 
@@ -209,6 +224,7 @@ def log_lead_activity(conn, lead_id, user_id, action_type, description):
         record_id=lead_id,
         description=description,
         conn=conn,
+        institute_id=current_inst,
     )
 
 
