@@ -51,7 +51,9 @@ All **155 tables / 278,094 rows** were inventoried. The staff-marks migration ch
 
 Mutating exam/Meta/role regressions used disposable synthetic databases, not personal dump records. They exercise scheduling, concurrency, marks, retake history, Meta upserts/review isolation, certificate restrictions, start-date roles and cross-institute expiry protection.
 
-## Existing exam data blocker
+## Existing exam data blocker (PR #15 snapshot)
+
+The approved follow-up [Branch 3 repair review](10-branch3-exam-institute-repair.md) corrects these stamps in a fresh local dump copy only. The historical observations below remain the PR #15 baseline; production has not been repaired.
 
 Read-only checks on this dump found **60 applications** and **53 attempts** with institute stamps differing from their students, or null. These counts overlap; they do not represent 113 distinct students. There are **zero fully consistent staff-graded attempts** for institute 2 / branch 3 in this dump. These are dump observations, not a new audit of current production rows.
 

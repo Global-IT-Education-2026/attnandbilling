@@ -23,6 +23,10 @@ The first read-only production source/schema comparison is complete. A review br
 
 PR #14 is merged into main and has not been deployed. [09 · Production feature reconciliation](09-production-feature-reconciliation.md) proposes the deployed exam, Meta routing and academy-day features for review. It records dump-based testing, local expiry-housekeeping effects and existing exam institute-stamp inconsistencies. F-005 remains on hold; no production deployment or data repair is included.
 
+## Branch 3 repair review · 28 December 2026
+
+PR #15 is merged. [10 · Branch 3 exam institute repair](10-branch3-exam-institute-repair.md) records the approved 60-application / 53-attempt institute-only correction, local verification and safeguards. Production remains unchanged; F-005 stays on hold.
+
 ## What we're asking for
 
 | # | Item | Why | Dates we depend on |

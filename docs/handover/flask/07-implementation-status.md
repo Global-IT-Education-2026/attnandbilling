@@ -16,7 +16,7 @@
 | Historical export access / credential rotation | Open | The release did not investigate historical access or rotate credentials |
 | Item 03: April Head Office lock | Open | Write blocking, payment/reminder changes, portal links and acceptance remain outstanding |
 | Item 04: one-way copy | Open | Mappings, supported side effects, grants, sync, daily comparison and staging acceptance remain outstanding |
-| Item 05: deployed code/schema | Billing PR #14 merged; production exam/Meta/academy review tested locally; not deployed | [08](08-item05-billing-reconciliation.md) records billing; [09](09-production-feature-reconciliation.md) records feature provenance, tests, expiry effects, exam data blockers and remaining scope |
+| Item 05: deployed code/schema | PR #14/#15 merged; Branch 3 institute repair proposed and tested locally; not deployed | [08](08-item05-billing-reconciliation.md) records billing; [09](09-production-feature-reconciliation.md) records feature provenance and expiry effects; [10](10-branch3-exam-institute-repair.md) records the approved local exam-stamp repair and production boundary |
 | Other item 06 intake decisions | Open | Labels/mappings, blanks across every output, lead conversion and admissions semantics remain outstanding |
 
 ## F-005 decision · 25 December 2026
