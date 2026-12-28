@@ -271,6 +271,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("instance", "database", "server-uuid", "manifest-sha256", "user"):
         parser.add_argument(f"--{field}", required=True)
+    parser.add_argument("--ip-type", choices=("private", "public"), default="private",
+                        help="Cloud SQL Connector IP type for the mTLS connection (default: private).")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--rollback", action="store_true")
@@ -319,7 +321,8 @@ def main(argv=None):
     from pymysql.cursors import DictCursor
 
     try:
-        with Connector(ip_type=IPTypes.PRIVATE, refresh_strategy="LAZY", timeout=15) as connector:
+        ip_type = IPTypes.PRIVATE if args.ip_type == "private" else IPTypes.PUBLIC
+        with Connector(ip_type=ip_type, refresh_strategy="LAZY", timeout=15) as connector:
             with closing(connector.connect(args.instance, "pymysql", user=args.user, password=password,
                                            db=args.database, cursorclass=DictCursor, autocommit=False,
                                            read_timeout=20, write_timeout=20)) as conn:
