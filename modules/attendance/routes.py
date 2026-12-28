@@ -16,15 +16,18 @@ def auto_complete_expired_batches(conn):
     """Mark active batches whose end_date has passed as completed.
     Also marks the active students in those batches as completed.
     """
+    institute_id = get_current_institute_id()
+    if not institute_id or session.get("institute_id") != institute_id:
+        return
     cur = conn.cursor()
     now = datetime.now().isoformat(timespec="seconds")
     # Find active batches whose end_date is in the past
     cur.execute("""
-        SELECT id FROM batches
-        WHERE status = 'active'
-          AND end_date IS NOT NULL
-          AND date(end_date) < date('now')
-    """)
+        SELECT b.id FROM batches b JOIN branches br ON br.id=b.branch_id
+        WHERE br.institute_id=? AND b.status = 'active'
+          AND b.end_date IS NOT NULL
+          AND date(b.end_date) < date('now')
+    """, (institute_id,))
     rows = cur.fetchall()
     if not rows:
         return
@@ -38,8 +41,9 @@ def auto_complete_expired_batches(conn):
     # Mark active students in those batches as completed (leave 'dropped' unchanged)
     cur.execute(
         f"UPDATE student_batches SET status = 'completed', updated_at = ? "
-        f"WHERE batch_id IN ({placeholders}) AND status = 'active'",
-        [now] + expired_ids
+        f"WHERE batch_id IN ({placeholders}) AND status = 'active' "
+        "AND student_id IN (SELECT id FROM students WHERE institute_id=?)",
+        [now] + expired_ids + [institute_id]
     )
     conn.commit()
 
@@ -440,6 +444,7 @@ def list_batches():
         
         cur.execute(query, params)
         batches = cur.fetchall()
+        syllabus_progress = batch_syllabus_progress(conn, current_inst, [batch['id'] for batch in batches])
         
         # Get all branches for filter dropdown
         if user['can_view_all_branches']:
@@ -473,6 +478,7 @@ def list_batches():
         return render_template(
             'attendance/batch_list.html',
             batches=batches,
+            syllabus_progress=syllabus_progress,
             branches=branches,
             status_filter=status_filter,
             branch_filter=branch_filter,
@@ -642,6 +648,7 @@ def create_batch():
 def view_batch(batch_id):
     """View batch details"""
     user_id = session.get('user_id')
+    current_inst = get_current_institute_id(default=1)
     conn = get_conn()
     cur = conn.cursor()
     
@@ -655,11 +662,11 @@ def view_batch(batch_id):
                    b.start_time, b.end_time, b.status, u.full_name as trainer_name, b.trainer_id,
                    br.branch_name, b.branch_id, b.created_at, b.updated_at
             FROM batches b
-            LEFT JOIN courses c ON b.course_id = c.id
-            LEFT JOIN users u ON b.trainer_id = u.id
-            LEFT JOIN branches br ON b.branch_id = br.id
+            JOIN branches br ON b.branch_id = br.id AND br.institute_id = ?
+            LEFT JOIN courses c ON b.course_id = c.id AND c.institute_id = br.institute_id
+            LEFT JOIN users u ON b.trainer_id = u.id AND u.institute_id = br.institute_id
             WHERE b.id = ?
-        """, (batch_id,))
+        """, (current_inst, batch_id))
         
         batch = cur.fetchone()
         if not batch:
@@ -668,6 +675,8 @@ def view_batch(batch_id):
         # Check branch access
         if not user['can_view_all_branches'] and batch['branch_id'] != user['branch_id']:
             return redirect(url_for('attendance.list_batches'))
+
+        syllabus_progress = batch_syllabus_progress(conn, current_inst, [batch_id])[batch_id]
         
         # Get students in batch
         cur.execute("""
@@ -713,6 +722,7 @@ def view_batch(batch_id):
 
         return render_template('attendance/batch_detail.html',
                              batch=batch, students=students,
+                             syllabus_progress=syllabus_progress,
                              available_batches=available_batches,
                              time_warnings=time_warnings, user=user)
     
@@ -825,12 +835,13 @@ def edit_batch(batch_id):
         current_inst = get_current_institute_id(default=1)
         # Get user info
         cur.execute(
-            "SELECT id, branch_id, can_view_all_branches FROM users WHERE id = ? AND institute_id = ?",
+            "SELECT id, branch_id, can_view_all_branches, role FROM users WHERE id = ? AND institute_id = ?",
             (user_id, current_inst),
         )
         user = cur.fetchone()
         if not user:
             return redirect(url_for('core.login'))
+        can_edit_start_date = str(user['role'] or '').lower() == 'admin'
         
         # Get batch
         cur.execute("""
@@ -847,12 +858,27 @@ def edit_batch(batch_id):
         # Check branch access
         if not user['can_view_all_branches'] and batch['branch_id'] != user['branch_id']:
             return redirect(url_for('attendance.list_batches'))
+
+        def edit_course_options():
+            return cur.execute(
+                """SELECT id, course_name, is_active FROM courses
+                   WHERE institute_id = ?
+                   ORDER BY CASE WHEN is_active = 1 THEN 0 ELSE 1 END, course_name ASC""",
+                (current_inst,),
+            ).fetchall()
         
         if request.method == 'POST':
             # Get form data
             batch_name = request.form.get('batch_name', '').strip()
             course_id = request.form.get('course_id') or None
-            start_date = request.form.get('start_date') or None
+            # Once a batch exists, only an administrator may change its start
+            # date. Preserve the stored value for staff even if a crafted POST
+            # includes a different value.
+            start_date = (
+                (request.form.get('start_date') or None)
+                if can_edit_start_date
+                else batch['start_date']
+            )
             end_date = request.form.get('end_date') or None
             start_time = request.form.get('start_time') or None
             end_time = request.form.get('end_time') or None
@@ -860,23 +886,24 @@ def edit_batch(batch_id):
             status = request.form.get('status', 'active')
 
             def _edit_error(msg):
-                cur.execute("SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name ASC", (current_inst,))
-                _courses = cur.fetchall()
+                _courses = edit_course_options()
                 cur.execute("SELECT id, full_name FROM users WHERE role = 'staff' AND is_active = 1 AND institute_id = ? ORDER BY full_name ASC", (current_inst,))
                 _trainers = cur.fetchall()
                 cur.execute("SELECT id, branch_name, opening_time, closing_time FROM branches WHERE is_active = 1 AND institute_id = ? ORDER BY branch_name ASC", (current_inst,))
                 _branches = cur.fetchall()
                 return render_template('attendance/batch_form.html', batch=batch,
                                        error=msg, courses=_courses, trainers=_trainers,
-                                       branches=_branches, user=user, edit=True), 400
+                                       branches=_branches, user=user, edit=True,
+                                       can_edit_start_date=can_edit_start_date), 400
             
             # Validate
             if not batch_name:
                 return _edit_error("Batch name is required")
 
             if course_id and not cur.execute(
-                "SELECT id FROM courses WHERE id = ? AND institute_id = ? AND is_active = 1",
-                (course_id, current_inst),
+                """SELECT id FROM courses
+                   WHERE id = ? AND institute_id = ? AND (is_active = 1 OR id = ?)""",
+                (course_id, current_inst, batch['course_id']),
             ).fetchone():
                 return _edit_error("Invalid course for this institute")
             if trainer_id and not cur.execute(
@@ -926,8 +953,7 @@ def edit_batch(batch_id):
                 return _edit_error(str(e))
         
         # GET request - show form
-        cur.execute("SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name ASC", (current_inst,))
-        courses = cur.fetchall()
+        courses = edit_course_options()
         
         cur.execute("SELECT id, full_name FROM users WHERE role = 'staff' AND is_active = 1 AND institute_id = ? ORDER BY full_name ASC", (current_inst,))
         trainers = cur.fetchall()
@@ -949,7 +975,8 @@ def edit_batch(batch_id):
         return render_template('attendance/batch_form.html',
                              batch=batch, courses=courses, trainers=trainers,
                              branches=branches, inst_opening=inst_opening,
-                             inst_closing=inst_closing, edit=True, user=user)
+                             inst_closing=inst_closing, edit=True, user=user,
+                             can_edit_start_date=can_edit_start_date)
     
     finally:
         conn.close()

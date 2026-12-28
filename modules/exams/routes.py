@@ -2,12 +2,20 @@ import random
 import json
 from datetime import date, datetime, timedelta
 
-from flask import abort, flash, redirect, render_template, request, session, url_for
+from flask import abort, current_app, flash, redirect, render_template, request, send_file, session, url_for
 
 from db import get_conn, log_activity
+from services.branch_exam_grading import BRANCH_ID, INSTITUTE_ID, get_marks, mcq_mark, parse_mark, requires_staff_grading, reviewed_program_marks, save_marks
+from services.ccba_marks_workbook import MAX_FILE_BYTES, PROGRAM_ID as CCBA_PROGRAM_ID, cohort_attempts, export_marks, load_marks
 from modules.core.utils import admin_required, lms_content_manager_required
+from services.final_exam_schedule import (
+    apply_manual_schedule,
+    has_manual_fee_override,
+    preview_manual_schedule,
+)
 from services.final_exam_improvement import allow_improvement, exam_history
 from services.tenant_context import get_current_institute_id
+from services.staff_feature_access import staff_feature_access
 from . import exams_bp
 
 
@@ -117,7 +125,7 @@ def _validate_question_fields(fields):
     return None
 
 
-def _student_required_redirect():
+def _student_required_redirect(*, manual_exam_application_id=None, allow_any_manual_exam=False):
     if "student_id" not in session:
         flash("Please login first.", "warning")
         return redirect(url_for("students.login"))
@@ -126,6 +134,18 @@ def _student_required_redirect():
         institute_id = int(get_current_institute_id(default=1))
         access = student_fee_access_status(int(session["student_id"]), institute_id)
         if access.get("locked"):
+            if manual_exam_application_id is not None or allow_any_manual_exam:
+                conn = get_conn()
+                try:
+                    if has_manual_fee_override(
+                        conn.cursor(),
+                        institute_id,
+                        int(session["student_id"]),
+                        manual_exam_application_id,
+                    ):
+                        return None
+                finally:
+                    conn.close()
             flash(
                 "Exams are temporarily unavailable because a fee installment is overdue. "
                 "Access will resume after payment is recorded.",
@@ -321,30 +341,80 @@ def _final_exam_assignment_check(cur, student_id, program_id):
         (program_id,),
     ).fetchone()["total"] or 0
 
-    submitted = cur.execute(
+    pending_rows = cur.execute(
         f"""
-            SELECT COUNT(DISTINCT a.id) AS submitted
+            SELECT DISTINCT
+                   a.id AS assignment_id,
+                   a.title AS assignment_title,
+                   mt.id AS master_topic_id,
+                   mt.title AS topic_title,
+                   COALESCE(pc.custom_title, mc.title) AS chapter_title,
+                   pc.chapter_order,
+                   mt.topic_order
             FROM lms_assignments a
             JOIN lms_master_topics mt ON mt.id = a.master_topic_id
             JOIN lms_master_chapters mc ON mc.id = mt.master_chapter_id
             JOIN lms_program_chapters pc ON pc.master_chapter_id = mc.id
-            JOIN lms_assignment_submissions s
-              ON s.assignment_id = a.id
-             AND s.student_id = ?
-             {latest_clause}
-             AND COALESCE({review_column}, s.status, 'submitted') IN ('submitted', 'accepted', 'reviewed')
             WHERE pc.program_id = ?
               AND COALESCE(pc.is_visible, 1) = 1
               AND COALESCE(mc.status, 'active') = 'active'
               AND COALESCE(mt.status, 'active') = 'active'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM lms_assignment_submissions s
+                  WHERE s.assignment_id = a.id
+                    AND s.student_id = ?
+                    {latest_clause}
+                    AND COALESCE({review_column}, s.status, 'submitted')
+                        IN ('submitted', 'accepted', 'reviewed')
+              )
+            ORDER BY pc.chapter_order, mt.topic_order, a.id
         """,
-        (student_id, program_id),
-    ).fetchone()["submitted"] or 0
+        (program_id, student_id),
+    ).fetchall()
+
+    pending = [dict(row) for row in pending_rows]
+    status_by_assignment = {}
+    if pending:
+        assignment_ids = [item["assignment_id"] for item in pending]
+        placeholders = ", ".join(["?"] * len(assignment_ids))
+        latest_filter = "AND COALESCE(is_latest, 1) = 1" if "is_latest" in submission_columns else ""
+        status_expression = (
+            "COALESCE(review_status, status, 'submitted')"
+            if "review_status" in submission_columns
+            else "COALESCE(status, 'submitted')"
+        )
+        status_rows = cur.execute(
+            f"""
+                SELECT assignment_id, {status_expression} AS submission_status
+                FROM lms_assignment_submissions
+                WHERE student_id = ?
+                  AND assignment_id IN ({placeholders})
+                  {latest_filter}
+                ORDER BY submitted_at DESC, id DESC
+            """,
+            (student_id, *assignment_ids),
+        ).fetchall()
+        for status_row in status_rows:
+            status_by_assignment.setdefault(
+                status_row["assignment_id"],
+                status_row["submission_status"],
+            )
+
+    for item in pending:
+        submission_status = status_by_assignment.get(item["assignment_id"])
+        item["submission_status"] = submission_status
+        item["action_label"] = (
+            "Needs resubmission" if submission_status == "rejected" else "Not submitted"
+        )
+
+    submitted = max(total - len(pending), 0)
 
     return {
         "total": total,
         "submitted": submitted,
-        "missing": max(total - submitted, 0),
+        "missing": len(pending),
+        "pending": pending,
         "passed": submitted >= total,
     }
 
@@ -405,11 +475,30 @@ def _final_exam_checks(cur, student_id, program_id):
         "assignments": assignments,
         "dues": dues,
         "profile": profile,
+        "application_ready": (syllabus["passed"] and
+                              dues["passed"] and
+                              profile["passed"]),
         "all_passed": (syllabus["passed"] and 
                        assignments["passed"] and 
                        dues["passed"] and 
                        profile["passed"]),
     }
+
+
+def _final_exam_assignment_override(cur, student_id, program_id):
+    """An approved exam application records staff acceptance of assignment/project evidence."""
+    return cur.execute(
+        """
+            SELECT id
+            FROM lms_final_exam_applications
+            WHERE student_id = ?
+              AND course_id = ?
+              AND status = 'APPROVED'
+            ORDER BY applied_on DESC, id DESC
+            LIMIT 1
+        """,
+        (student_id, program_id),
+    ).fetchone() is not None
 
 
 def _latest_final_exam_application(cur, student_id, program_id):
@@ -434,6 +523,7 @@ def _get_final_exam_application(cur, application_id):
             SELECT
                 app.*,
                 s.student_code,
+                s.branch_id,
                 s.full_name AS current_student_name,
                 s.phone AS current_student_phone,
                 s.date_of_birth AS current_student_dob,
@@ -1131,7 +1221,7 @@ def download_sample_csv():
 
 @exams_bp.route("/student/final-exam/apply", methods=["GET", "POST"])
 def final_exam_apply():
-    auth_redirect = _student_required_redirect()
+    auth_redirect = _student_required_redirect(allow_any_manual_exam=True)
     if auth_redirect:
         return auth_redirect
 
@@ -1156,8 +1246,8 @@ def final_exam_apply():
                 return redirect(url_for("exams.final_exam_apply"))
 
             checks = _final_exam_checks(cur, student_id, program_id)
-            if not checks["all_passed"]:
-                flash("Final exam application is blocked until all requirements are complete.", "warning")
+            if not checks["application_ready"]:
+                flash("Final exam application is blocked until syllabus, fee, and profile requirements are complete.", "warning")
                 return redirect(url_for("exams.final_exam_apply", program_id=program_id))
 
             existing = _latest_final_exam_application(cur, student_id, program_id)
@@ -1222,6 +1312,10 @@ def final_exam_apply():
         selected_program = None
         checks = None
         application = None
+        exam_unlocked = False
+        exam_window_expired = False
+        staff_review_attempt = None
+        retake_available = False
         exam_pass = None
         certificate = None
         history = []
@@ -1236,6 +1330,17 @@ def final_exam_apply():
             history = exam_history(cur, get_current_institute_id(default=1), student_id, selected_program_id)
             if application:
                 current_attempt = _get_final_exam_attempt(cur, application['id'], student_id)
+            if application and requires_staff_grading(cur, student_id):
+                staff_review_attempt = _get_final_exam_attempt(cur, application["id"], student_id)
+                if selected_program_id == CCBA_PROGRAM_ID:
+                    retake_available = _ccba_retake_source(cur, student_id, application) is not None
+            exam_unlocked = _is_final_exam_unlocked(application)
+            if application and application["status"] == "APPROVED":
+                try:
+                    scheduled_date = date.fromisoformat(application["requested_exam_date"])
+                    exam_window_expired = date.today() > (scheduled_date + timedelta(days=1))
+                except (TypeError, ValueError):
+                    exam_window_expired = True
 
             # Check if they already passed the exam
             settings_row = cur.execute("SELECT default_pass_percentage FROM certificate_settings WHERE id = 1").fetchone()
@@ -1269,15 +1374,149 @@ def final_exam_apply():
             selected_program_id=selected_program_id,
             checks=checks,
             application=application,
+            exam_unlocked=exam_unlocked,
+            exam_window_expired=exam_window_expired,
+            staff_review_attempt=staff_review_attempt,
+            retake_available=retake_available,
             exam_pass=exam_pass,
             certificate=certificate,
             exam_history=history,
             current_attempt=current_attempt,
-            exam_unlocked=_is_final_exam_unlocked(application),
             today=date.today().isoformat(),
         )
     finally:
         conn.close()
+
+
+def _ccba_retake_source(cur, student_id, latest_application):
+    if not requires_staff_grading(cur, student_id):
+        return None
+    if not latest_application or latest_application["status"] == "PENDING":
+        return None
+    source = reviewed_program_marks(cur, student_id, CCBA_PROGRAM_ID, INSTITUTE_ID)
+    if not source or not source["total_questions"] or mcq_mark(source) >= 25:
+        return None
+    if latest_application["status"] == "APPROVED" and latest_application["id"] != source["application_id"]:
+        return None
+    if cur.execute(
+        """SELECT 1 FROM certificates c JOIN lms_programs p ON p.course_id = c.course_id
+           WHERE p.id = ? AND c.student_id = ? AND c.status = 'Active'""",
+        (CCBA_PROGRAM_ID, student_id),
+    ).fetchone():
+        return None
+    return source
+
+
+@exams_bp.post("/student/final-exam/reapply")
+def reapply_final_exam():
+    auth_redirect = _student_required_redirect(allow_any_manual_exam=True)
+    if auth_redirect:
+        return auth_redirect
+    student_id = session["student_id"]
+    target = url_for("exams.final_exam_apply", program_id=CCBA_PROGRAM_ID)
+    if session.get("demo_mode") or get_current_institute_id(default=1) != INSTITUTE_ID:
+        return redirect(target)
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        requested_date = date.fromisoformat(request.form.get("requested_exam_date", ""))
+        if requested_date < date.today():
+            raise ValueError("Choose today or a future exam date.")
+        mysql = current_app.config.get("DB_TYPE") == "mysql"
+        if not mysql:
+            cur.execute("BEGIN IMMEDIATE")
+        lock = " FOR UPDATE" if mysql else ""
+        cur.execute("SELECT id FROM students WHERE id = ? AND institute_id = ? AND branch_id = ?" + lock,
+                    (student_id, INSTITUTE_ID, BRANCH_ID)).fetchone()
+        latest = _latest_final_exam_application(cur, student_id, CCBA_PROGRAM_ID)
+        source = _ccba_retake_source(cur, student_id, latest)
+        if not source:
+            raise ValueError("A retake requires a CCBA MCQ score below 25/50 and no open exam request.")
+        cur.execute(
+            """INSERT INTO lms_final_exam_applications
+               (institute_id, student_id, course_id, verified_name, verified_phone, verified_dob,
+                requested_exam_date, status, applied_on)
+               SELECT ?, student_id, course_id, verified_name, verified_phone, verified_dob,
+                      ?, 'PENDING', ?
+               FROM lms_final_exam_applications WHERE id = ? AND student_id = ? AND course_id = ?""",
+            (INSTITUTE_ID, requested_date.isoformat(), datetime.now().isoformat(timespec="seconds"),
+             source["application_id"], student_id, CCBA_PROGRAM_ID),
+        )
+        new_id = cur.lastrowid
+        if has_manual_fee_override(cur, INSTITUTE_ID, student_id, source["application_id"]):
+            cur.execute(
+                """INSERT INTO activity_logs
+                   (institute_id, user_id, branch_id, action_type, module_name, record_id, description, created_at)
+                   VALUES (?, NULL, ?, 'retake_fee_override', 'lms_final_exam_applications', ?, ?, CURRENT_TIMESTAMP)""",
+                (INSTITUTE_ID, BRANCH_ID, new_id, f"Inherited exam fee exception from application {source['application_id']}"),
+            )
+        conn.commit()
+        flash("Your CCBA retake request is pending staff approval.", "success")
+    except ValueError as exc:
+        conn.rollback()
+        flash(str(exc), "warning")
+    finally:
+        conn.close()
+    return redirect(target)
+
+
+@exams_bp.route("/lms_admin/final-exam/manual-schedule", methods=["GET", "POST"])
+@admin_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
+def manual_schedule_final_exams():
+    current_inst = get_current_institute_id(default=1)
+    branch_id = request.values.get("branch_id", type=int)
+    exam_date = request.values.get("exam_date", "").strip() or date.today().isoformat()
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        branches = cur.execute(
+            """SELECT id, branch_name FROM branches
+               WHERE institute_id = ? AND is_active = 1 ORDER BY branch_name""",
+            (current_inst,),
+        ).fetchall()
+        preview = None
+        if branch_id:
+            preview = preview_manual_schedule(cur, current_inst, branch_id)
+
+        if request.method == "POST":
+            if request.form.get("confirm_schedule") != "yes":
+                flash("Confirm the reviewed bulk schedule before applying it.", "warning")
+                return redirect(
+                    url_for(
+                        "exams.manual_schedule_final_exams",
+                        branch_id=branch_id,
+                        exam_date=exam_date,
+                    )
+                )
+            preview, scheduled_ids = apply_manual_schedule(
+                conn,
+                current_inst,
+                branch_id,
+                exam_date,
+                session["user_id"],
+            )
+            conn.commit()
+            flash(
+                f"Scheduled {len(scheduled_ids)} final exam application(s) for "
+                f"{preview['branch']['branch_name']} on {exam_date}.",
+                "success",
+            )
+            return redirect(url_for("exams.final_exam_applications"))
+    except ValueError as exc:
+        conn.rollback()
+        flash(str(exc), "danger")
+        preview = None
+    finally:
+        conn.close()
+
+    return render_template(
+        "exams/admin_manual_schedule.html",
+        branches=branches,
+        branch_id=branch_id,
+        exam_date=exam_date,
+        preview=preview,
+    )
 
 
 @exams_bp.route("/lms_admin/final-exam/applications", methods=["GET"])
@@ -1295,6 +1534,7 @@ def final_exam_applications():
                 SELECT
                     app.*,
                     s.student_code,
+                    s.branch_id,
                     s.full_name AS current_student_name,
                     s.phone AS current_student_phone,
                     lp.program_name,
@@ -1325,11 +1565,28 @@ def final_exam_applications():
             """,
             (current_inst,)
         ).fetchall()
+        applications = [dict(application) for application in applications]
+        for application in applications:
+            if application.get("program_name"):
+                application["assignment_check"] = _final_exam_assignment_check(
+                    cur,
+                    application["student_id"],
+                    application["course_id"],
+                )
+            else:
+                application["assignment_check"] = {
+                    "total": 0,
+                    "submitted": 0,
+                    "missing": 0,
+                    "pending": [],
+                    "passed": False,
+                }
     finally:
         conn.close()
 
     return render_template(
         "exams/admin_final_exam_applications.html",
+        show_ccba_workbook=current_inst == INSTITUTE_ID,
         applications=applications,
         pass_threshold=pass_threshold,
         today=date.today().isoformat(),
@@ -1347,6 +1604,12 @@ def approve_final_exam_application(application_id):
             flash("Final exam application not found.", "warning")
             return redirect(url_for("exams.final_exam_applications"))
 
+        assignment_check = _final_exam_assignment_check(
+            cur,
+            application["student_id"],
+            application["course_id"],
+        )
+
         cur.execute(
             """
                 UPDATE lms_final_exam_applications
@@ -1361,7 +1624,11 @@ def approve_final_exam_application(application_id):
             action_type="approve",
             module_name="lms_final_exam_applications",
             record_id=application_id,
-            description=f"Approved final exam for {application['verified_name']}",
+            description=(
+                f"Approved final exam for {application['verified_name']} "
+                f"with {assignment_check['missing']} pending assignment(s); "
+                "staff accepted assignment completion or project evidence"
+            ),
             conn=conn,
         )
         conn.commit()
@@ -1487,7 +1754,7 @@ def expire_final_exam_application(application_id):
 
 @exams_bp.route("/student/final-exam/take/<int:application_id>", methods=["GET"])
 def take_final_exam(application_id):
-    auth_redirect = _student_required_redirect()
+    auth_redirect = _student_required_redirect(manual_exam_application_id=application_id)
     if auth_redirect:
         return auth_redirect
 
@@ -1557,15 +1824,15 @@ def take_final_exam(application_id):
 
 @exams_bp.route("/student/final-exam/submit", methods=["POST"])
 def submit_final_exam():
-    auth_redirect = _student_required_redirect()
-    if auth_redirect:
-        return auth_redirect
-
     final_exam = session.get("final_exam_answers") or {}
     answer_key = final_exam.get("answers") or {}
     question_ids = final_exam.get("question_ids") or []
     application_id = final_exam.get("application_id")
     course_id = final_exam.get("course_id")
+
+    auth_redirect = _student_required_redirect(manual_exam_application_id=application_id)
+    if auth_redirect:
+        return auth_redirect
 
     if not answer_key or not question_ids or not application_id or not course_id:
         flash("Your final exam session has expired. Please start the exam again.", "warning")
@@ -1593,6 +1860,9 @@ def submit_final_exam():
 
         attempt = _get_final_exam_attempt(cur, application_id, session["student_id"])
         if not attempt:
+            prior_marks = None
+            if course_id == CCBA_PROGRAM_ID and requires_staff_grading(cur, session["student_id"]):
+                prior_marks = reviewed_program_marks(cur, session["student_id"], course_id, INSTITUTE_ID)
             cur.execute(
                 """
                     INSERT INTO lms_final_exam_attempts (
@@ -1622,6 +1892,9 @@ def submit_final_exam():
                     score_percent,
                 ),
             )
+            if prior_marks and prior_marks["assignment_marks"] is not None:
+                save_marks(cur, INSTITUTE_ID, cur.lastrowid, prior_marks["updated_by"],
+                           prior_marks["assignment_marks"], prior_marks["attendance_marks"])
             conn.commit()
 
             # Certificate auto-issuance is handled asynchronously via the 24-hour delayed background flow.
@@ -1636,7 +1909,7 @@ def submit_final_exam():
 
 @exams_bp.route("/student/final-exam/result/<int:application_id>", methods=["GET"])
 def final_exam_result(application_id):
-    auth_redirect = _student_required_redirect()
+    auth_redirect = _student_required_redirect(manual_exam_application_id=application_id)
     if auth_redirect:
         return auth_redirect
 
@@ -1953,6 +2226,9 @@ def admin_final_exam_result(application_id):
             "SELECT id, certificate_number FROM certificates WHERE student_id = ? AND course_id = ? AND status = 'Active'",
             (application["student_id"], application["actual_course_id"])
         ).fetchone()
+        staff_grading = requires_staff_grading(cur, application["student_id"])
+        staff_marks = get_marks(cur, get_current_institute_id(default=1), attempt["id"]) if staff_grading else None
+        mcq = mcq_mark(attempt) if staff_grading else None
 
         # Build review items (answers review)
         question_ids = json.loads(attempt["question_ids_json"] or "[]")
@@ -1975,6 +2251,9 @@ def admin_final_exam_result(application_id):
         exam_history=history,
         pending_exam=next((row for row in history if row['score_percent'] is None and row['status'] in ('PENDING','APPROVED')), None),
         today=date.today().isoformat(),
+        staff_grading=staff_grading,
+        staff_marks=staff_marks,
+        mcq=mcq,
     )
 
 
@@ -1996,6 +2275,72 @@ def approve_improvement_exam(application_id):
     finally:
         conn.close()
     return redirect(url_for('exams.admin_final_exam_result', application_id=application_id))
+
+
+@exams_bp.route("/lms_admin/final-exam/applications/<int:application_id>/marks", methods=["POST"])
+@lms_content_manager_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=False)
+def save_final_exam_marks(application_id):
+    institute_id = get_current_institute_id(default=1)
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        application = _get_final_exam_application(cur, application_id)
+        if not application or institute_id != INSTITUTE_ID or not requires_staff_grading(cur, application["student_id"]):
+            return redirect(url_for("exams.final_exam_applications"))
+        attempt = _get_final_exam_attempt(cur, application_id, application["student_id"])
+        if not attempt or attempt["course_id"] != application["course_id"] or application["status"] != "APPROVED":
+            raise ValueError("Marks require a submitted attempt on an approved exam application.")
+        if not cur.execute(
+            """SELECT 1 FROM lms_programs p JOIN branches b ON b.institute_id = p.institute_id
+               WHERE p.id = ? AND p.institute_id = ? AND b.id = ?""",
+            (application["course_id"], institute_id, BRANCH_ID),
+        ).fetchone():
+            raise ValueError("This exam program is outside your institute.")
+        assignment = parse_mark(request.form.get("assignment_marks"), 40)
+        attendance = parse_mark(request.form.get("attendance_marks"), 10)
+        save_marks(cur, institute_id, attempt["id"], session["user_id"], assignment, attendance)
+        conn.commit()
+        flash("Assignment and attendance marks saved.", "success")
+    except ValueError as exc:
+        conn.rollback()
+        flash(str(exc), "warning")
+    finally:
+        conn.close()
+    return redirect(url_for("exams.admin_final_exam_result", application_id=application_id))
+
+
+@exams_bp.route("/lms_admin/final-exam/ccba-marks", methods=["GET", "POST"])
+@lms_content_manager_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=False)
+def ccba_marks():
+    if get_current_institute_id(default=1) != INSTITUTE_ID:
+        return redirect(url_for("exams.final_exam_applications"))
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        attempts = cohort_attempts(cur)
+        if request.method == "GET":
+            response = send_file(export_marks(attempts), as_attachment=True,
+                                 download_name="CCBA-Branch-3-Marks.xlsx")
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        if request.content_length and request.content_length > MAX_FILE_BYTES + 65536:
+            raise ValueError("The Excel file exceeds 1 MB.")
+        upload = request.files.get("marks_file")
+        if not upload or not upload.filename.lower().endswith(".xlsx"):
+            raise ValueError("Choose the completed CCBA .xlsx workbook.")
+        changes = load_marks(upload.stream, attempts)
+        for attempt_id, assignment, attendance in changes:
+            save_marks(cur, INSTITUTE_ID, attempt_id, session["user_id"], assignment, attendance)
+        conn.commit()
+        flash(f"Saved marks for {len(changes)} CCBA students.", "success")
+    except ValueError as exc:
+        conn.rollback()
+        flash(str(exc), "warning")
+    finally:
+        conn.close()
+    return redirect(url_for("exams.final_exam_applications"))
 
 
 @exams_bp.route("/lms_admin/final-exam/applications/<int:application_id>/generate-certificate", methods=["POST"])

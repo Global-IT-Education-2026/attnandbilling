@@ -1,6 +1,6 @@
 # Item 05 · Billing reconciliation review
 
-**Audit date:** 27 December 2026. **Review branch:** `codex/item05-billing-reconciliation`, based on main `257f78a`. **Status:** proposed code and documentation changes; not deployed. F-005 remains on hold.
+**Audit date:** 27 December 2026. **Review branch:** `codex/item05-billing-reconciliation`, based on main `257f78a`. **Status:** merged in PR #14; not deployed. F-005 remains on hold. The proposed [production feature review](09-production-feature-reconciliation.md) supersedes the exam/Meta/academy deferrals below without establishing full runtime parity.
 
 ## Verified production baseline
 
