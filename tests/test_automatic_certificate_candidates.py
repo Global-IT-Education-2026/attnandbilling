@@ -160,6 +160,12 @@ def test_existing_certificate_is_excluded_without_hiding_other_students(database
 @pytest.fixture
 def portal(database,monkeypatch):
     from modules.certificates import routes
+    conn=database()
+    raw=getattr(conn,'_conn',conn)
+    raw.cursor().execute('CREATE TABLE branches(id INTEGER PRIMARY KEY,institute_id INTEGER)')
+    raw.cursor().execute('ALTER TABLE students ADD COLUMN branch_id INTEGER DEFAULT 1')
+    conn.execute('INSERT INTO branches VALUES(1,1),(3,2)')
+    conn.commit();conn.close()
     app = Flask(__name__)
     app.config.update(TESTING=True,SECRET_KEY='certificate-candidate-test')
     app.register_blueprint(routes.certificates_bp)
@@ -228,3 +234,11 @@ def test_background_task_uses_same_program_mapping_and_full_issue_service(databa
     monkeypatch.setattr(task.CertificateService,'issue_certificate',staticmethod(issue))
     task.run()
     assert calls == [(579,39),(581,39)]
+
+def test_staff_graded_branch_does_not_run_student_page_auto_issuance(database,portal,monkeypatch):
+    client,routes=portal
+    execute(database,'UPDATE students SET institute_id=2,branch_id=3 WHERE id=579')
+    monkeypatch.setattr(routes,'get_current_institute_id',lambda default=None:2)
+    monkeypatch.setattr(routes,'find_certificate_candidates',lambda *a,**kw:pytest.fail('Staff reviewed branch cannot enter auto issuance'))
+    with client.session_transaction() as session:session['institute_id']=2
+    assert client.get('/student/certificates').status_code==200

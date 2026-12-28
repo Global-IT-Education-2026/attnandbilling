@@ -1,5 +1,7 @@
 import datetime
 from db import get_conn
+from services.branch_exam_grading import mcq_mark, requires_staff_grading, reviewed_program_marks
+from services.tenant_context import get_current_institute_id
 from .numbering import generate_certificate_number
 from .audit import log_certificate_action
 
@@ -37,6 +39,17 @@ class EligibilityService:
         ).fetchone()
         if not course:
             return False, {"error": "Course not found"}, {}
+        course = dict(course)
+        staff_grading = requires_staff_grading(cur, student_id)
+        if staff_grading:
+            institute_id = get_current_institute_id(default=1)
+            owned = cur.execute(
+                """SELECT 1 FROM students s JOIN courses c ON c.institute_id = s.institute_id
+                   WHERE s.id = ? AND c.id = ? AND s.institute_id = ?""",
+                (student_id, course_id, institute_id),
+            ).fetchone()
+            if not owned:
+                return False, {"tenant_scope": False}, {}
 
         # Resolve active program_id(s) for this course from lms_course_program_map
         mapped_rows = cur.execute(
@@ -80,7 +93,25 @@ class EligibilityService:
         exam_score_sum = 0
         latest_submitted_at = None
         
-        if mapped_program_ids:
+        marks_entered = bool(mapped_program_ids)
+        combined_passed = bool(mapped_program_ids)
+        if staff_grading:
+            has_passed_exam = bool(mapped_program_ids)
+            for pid in mapped_program_ids:
+                marks = reviewed_program_marks(cur, student_id, pid, institute_id)
+                mcq = mcq_mark(marks) if marks else 0
+                if mcq < 25:
+                    has_passed_exam = False
+                if not marks or marks["assignment_marks"] is None or marks["attendance_marks"] is None:
+                    marks_entered = False
+                    combined_passed = False
+                    continue
+                total = mcq + float(marks["assignment_marks"]) + float(marks["attendance_marks"])
+                exam_score_sum += total
+                combined_passed = combined_passed and total >= pass_threshold
+                if latest_submitted_at is None or marks["submitted_at"] > latest_submitted_at:
+                    latest_submitted_at = marks["submitted_at"]
+        elif mapped_program_ids:
             for pid in mapped_program_ids:
                 attempt = cur.execute(
                     """
@@ -104,19 +135,25 @@ class EligibilityService:
             has_passed_exam = False
 
         exam_score = (exam_score_sum / len(mapped_program_ids)) if mapped_program_ids and has_passed_exam else 0
-        completion_date = latest_submitted_at[:10] if latest_submitted_at else datetime.date.today().isoformat()
+        completion_date = str(latest_submitted_at)[:10] if latest_submitted_at else datetime.date.today().isoformat()
 
         # 3. Syllabus & Assignment Progress Checks across all mapped programs
         syllabus_completed = True if mapped_program_ids else False
         assignments_completed = True if mapped_program_ids else False
+        assignments_fully_submitted = True if mapped_program_ids else False
+        assignment_override_applied = False
         
         total_syllabus_chapters = 0
         total_syllabus_completed = 0
         total_assign_total = 0
         total_assign_submitted = 0
 
-        for pid in mapped_program_ids:
-            from modules.exams.routes import _final_exam_syllabus_check, _final_exam_assignment_check
+        for pid in ([] if staff_grading else mapped_program_ids):
+            from modules.exams.routes import (
+                _final_exam_assignment_check,
+                _final_exam_assignment_override,
+                _final_exam_syllabus_check,
+            )
             
             prog_syllabus = _final_exam_syllabus_check(cur, student_id, pid)
             total_syllabus_chapters += prog_syllabus.get("total", 0)
@@ -128,10 +165,20 @@ class EligibilityService:
             total_assign_total += prog_assign.get("total", 0)
             total_assign_submitted += prog_assign.get("submitted", 0)
             if not prog_assign.get("passed", False):
-                assignments_completed = False
+                assignments_fully_submitted = False
+                if _final_exam_assignment_override(cur, student_id, pid):
+                    assignment_override_applied = True
+                else:
+                    assignments_completed = False
 
         syllabus = {"completed": total_syllabus_completed, "total": total_syllabus_chapters, "passed": syllabus_completed}
-        assignments = {"submitted": total_assign_submitted, "total": total_assign_total, "passed": assignments_completed}
+        assignments = {
+            "submitted": total_assign_submitted,
+            "total": total_assign_total,
+            "passed": assignments_completed,
+            "all_submitted": assignments_fully_submitted,
+            "override_applied": assignment_override_applied,
+        }
 
         # 4. Financial Dues (Must be <= 0 balance)
         from modules.exams.routes import _final_exam_dues_check
@@ -187,8 +234,7 @@ class EligibilityService:
 
         is_eligible = (
             has_passed_exam
-            and syllabus_completed
-            and assignments_completed
+            and (marks_entered and combined_passed if staff_grading else syllabus_completed and assignments_completed)
             and no_dues
             and is_invoiced
             and is_profile_verified
@@ -198,10 +244,14 @@ class EligibilityService:
             "has_passed_exam": has_passed_exam,
             "syllabus_completed": syllabus_completed,
             "assignments_completed": assignments_completed,
+            "assignments_fully_submitted": assignments_fully_submitted,
+            "assignment_override_applied": assignment_override_applied,
             "no_dues": no_dues,
             "is_invoiced": is_invoiced,
             "is_profile_verified": is_profile_verified
         }
+        if staff_grading:
+            reasons.update(staff_marks_entered=marks_entered, combined_score_passed=combined_passed)
 
         details = {
             "exam_score": exam_score,
@@ -236,6 +286,9 @@ class CertificateService:
         If force=True, bypasses Eligibility Checks (admin manual issuance).
         """
         cur = conn.cursor()
+        staff_grading = requires_staff_grading(cur, student_id)
+        if staff_grading and performed_by is None:
+            raise ValueError("This branch requires staff-reviewed grading and manual certificate issuance.")
         now = datetime.datetime.now().isoformat(timespec="seconds")
         
         # 1. Fetch settings
@@ -252,7 +305,7 @@ class CertificateService:
 
         # 3. Verify eligibility
         is_eligible, reasons, details = EligibilityService.check_eligibility(cur, student_id, course_id)
-        if not force and not is_eligible:
+        if (staff_grading or not force) and not is_eligible:
             unmet = [k for k, v in reasons.items() if not v]
             raise ValueError(f"Student is not eligible for certificate. Unmet: {', '.join(unmet)}")
 
@@ -282,7 +335,7 @@ class CertificateService:
         # 5. Fetch Student and Course snapshots
         student = cur.execute(
             """
-            SELECT s.full_name, s.student_code, b.branch_name
+            SELECT s.full_name, s.student_code, s.institute_id, b.branch_name
             FROM students s
             LEFT JOIN branches b ON b.id = s.branch_id
             WHERE s.id = ?
@@ -323,7 +376,7 @@ class CertificateService:
 
         # 6. Calculate static snapshots
         score_val = details.get("exam_score", 0.0)
-        grade_val = grade if grade else cls.get_grade_from_score(score_val)
+        grade_val = grade if grade and not staff_grading else cls.get_grade_from_score(score_val)
         comp_date = completion_date if completion_date else details.get("completion_date", now[:10])
         
         # 7. Generate certificate number atomically
@@ -334,10 +387,10 @@ class CertificateService:
         cur.execute(
             """
             INSERT INTO certificates (
-                certificate_number, student_id, course_id, program_id, template_id,
+                certificate_number, student_id, course_id, program_id, template_id, institute_id,
                 snapshot_student_name, snapshot_student_reg, snapshot_course_name, snapshot_course_duration,
                 snapshot_grade, snapshot_completion_date, issue_date, score, status, notes, created_by, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)
             """,
             (
                 cert_no,
@@ -345,6 +398,7 @@ class CertificateService:
                 course_id,
                 program_id,
                 template["id"],
+                student["institute_id"],
                 student["full_name"],
                 student["student_code"],
                 details.get("course_name"),

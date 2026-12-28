@@ -1,6 +1,6 @@
 # Flask handover · Implementation status
 
-**Updated:** 27 December 2026. This record preserves the export/gender release history and adds the item 05 reconciliation review.
+**Updated:** 28 December 2026. This record preserves release history and the item 05 billing/production-feature reviews.
 
 ## Status by item
 
@@ -16,7 +16,7 @@
 | Historical export access / credential rotation | Open | The release did not investigate historical access or rotate credentials |
 | Item 03: April Head Office lock | Open | Write blocking, payment/reminder changes, portal links and acceptance remain outstanding |
 | Item 04: one-way copy | Open | Mappings, supported side effects, grants, sync, daily comparison and staging acceptance remain outstanding |
-| Item 05: deployed code/schema | Audit completed for the billing subset; fixes proposed, not deployed | [Item 08](08-item05-billing-reconciliation.md) records the current baseline, billing fixes and remaining source/workflow differences |
+| Item 05: deployed code/schema | Billing PR #14 merged; production exam/Meta/academy review tested locally; not deployed | [08](08-item05-billing-reconciliation.md) records billing; [09](09-production-feature-reconciliation.md) records feature provenance, tests, expiry effects, exam data blockers and remaining scope |
 | Other item 06 intake decisions | Open | Labels/mappings, blanks across every output, lead conversion and admissions semantics remain outstanding |
 
 ## F-005 decision · 25 December 2026

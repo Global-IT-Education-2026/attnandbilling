@@ -1,0 +1,138 @@
+{
+  "production_revision": "global-it-erp-production-postal-pr12-9caf7d9",
+  "production_image_digest": "sha256:1c698e93b8240c8c6608118ae7ca6e0e1f46e9d03040537b8b29e10daa1e0b6f",
+  "base_main": "0ef424eb335ac5a8abd492a19bad19620a131481",
+  "inventory_scope": "322 Python/HTML files from app root, modules, services and templates; not a whole image parity claim",
+  "files": [
+    {
+      "path": "app.py",
+      "production_raw_sha256": "dca611d64db214d13ccab3e5220975bb257549e554e24d775a3640f08973b32d",
+      "branch_lf_sha256": "dca611d64db214d13ccab3e5220975bb257549e554e24d775a3640f08973b32d"
+    },
+    {
+      "path": "modules/attendance/routes.py",
+      "production_raw_sha256": "701e7d8d972068a0bdd6ef8020d4f2e0268b950e124c1e2d9f158f224b407c0e",
+      "branch_lf_sha256": "f5b37433a24bc08d8b95139e142a7daebb2f2042273c885097647e7e80a1b3d2"
+    },
+    {
+      "path": "modules/certificates/routes.py",
+      "production_raw_sha256": "de317003f1354301ae24fa0af3f25d5dde063d8fea91f6b12fb712bb84ee013e",
+      "branch_lf_sha256": "de317003f1354301ae24fa0af3f25d5dde063d8fea91f6b12fb712bb84ee013e"
+    },
+    {
+      "path": "modules/certificates/services.py",
+      "production_raw_sha256": "17a082cffe308c6ebf53b6f69620030617afbc508f26d5d35674d83073c10746",
+      "branch_lf_sha256": "dd7fa8240596980b3542eb9dc0cc5c120357c9c7ba20aac1f53af676e8d26d53"
+    },
+    {
+      "path": "modules/exams/routes.py",
+      "production_raw_sha256": "e396357a36a05132c23fafda06613c89e4f651f48a9ffa0f35993bf5c5bfedf6",
+      "branch_lf_sha256": "0f40d198fc0d3d0574e2fefb6b0df66ca9d8990fddd3e91785d02985d69e3db0"
+    },
+    {
+      "path": "modules/lms_admin/routes.py",
+      "production_raw_sha256": "144b0b9e68bda80d18dddbbf03931e6f10216400c025dffea334c81dadb6eeee",
+      "branch_lf_sha256": "144b0b9e68bda80d18dddbbf03931e6f10216400c025dffea334c81dadb6eeee"
+    },
+    {
+      "path": "modules/meta_leads/__init__.py",
+      "production_raw_sha256": "2041e044502d72a8683f05ae37d5f755b4e5764b12b507b39ee0f7955bf9b9ba",
+      "branch_lf_sha256": "9c0635a694a94f902cca40392e725ce97f43c932d41c1c31a9406ee34e87efa4"
+    },
+    {
+      "path": "modules/meta_leads/routes.py",
+      "production_raw_sha256": "fe19cf6e3486be18e128063efb88618669b737d02f516acf4ca1726d8970ae14",
+      "branch_lf_sha256": "e88e3123c60104a8220328ff72ae8f240cc2699fbb3294d0840b2fe6fb4bade7"
+    },
+    {
+      "path": "services/batch_schedule.py",
+      "production_raw_sha256": "a8864340d2d81ad4a014fd3c243534b48b4ddc3af0cd7f4d29545bb1af7977df",
+      "branch_lf_sha256": "66a534cfcf4a867be02a64b2b4f4459c833205a57b66f90c324176ad3b7048a9"
+    },
+    {
+      "path": "services/branch_exam_grading.py",
+      "production_raw_sha256": "6bfdec79e2d07433790571303d20c37b071677b9057e3387f0aea0d22fd2e7f4",
+      "branch_lf_sha256": "c04254f62fd2a7f2b33d6f1aad4296a28ee2c54b762766993c0d195f8bc6aa89"
+    },
+    {
+      "path": "services/ccba_marks_workbook.py",
+      "production_raw_sha256": "770cf718ea7b493f1238e33b1fd249fca78611803908151b93bd6044571ea848",
+      "branch_lf_sha256": "d34975a640a1b39e44cbe51164cc8d399478f8ae07883d3cf4896911a0328fbe"
+    },
+    {
+      "path": "services/final_exam_schedule.py",
+      "production_raw_sha256": "c6543fe304ae2decd9cd3c6b8de2e0f0d0943c71110be1e0b435946ef482e8d5",
+      "branch_lf_sha256": "7c05a045fdd415ee86f4e8ba56f67414ef107dd9f4a51ec8b0a754b8ec8d0403"
+    },
+    {
+      "path": "services/meta_lead_routes.py",
+      "production_raw_sha256": "62f736a3558c2b51deff7874b44ad9c7d0c5f036eaf0ea50170630dc59d783b0",
+      "branch_lf_sha256": "b6415ded1ed148876aba5d3e6364cc02098ed696c8571a1fd80760059beb09bd"
+    },
+    {
+      "path": "templates/attendance/batch_detail.html",
+      "production_raw_sha256": "f502b22342f9f6a7d64d0ab820f80a6727aa12755fd9ee206b6b1d891bd7a92c",
+      "branch_lf_sha256": "4619951c9f715123bbde7acc0b1abde29e5834274185223e3f7da80e28890468"
+    },
+    {
+      "path": "templates/attendance/batch_form.html",
+      "production_raw_sha256": "3aeefb69e0c0b28865d2b2e6a5c5ee5341d7873eada04fa706dbc2fa820c8e71",
+      "branch_lf_sha256": "eb86892389d66f41c94abf585024d0623db426f999bdaec1527e000be57d02c5"
+    },
+    {
+      "path": "templates/attendance/batch_list.html",
+      "production_raw_sha256": "54fbd0bbb4d4e2092d12bd9becdada86af59106756e1136b21390eb3d177eea3",
+      "branch_lf_sha256": "7a3fa10c95efa08a46d9bf9386a85503dc3a4eaf5cd50bf5b2887ed57c7aaaaa"
+    },
+    {
+      "path": "templates/certificates/admin_issue.html",
+      "production_raw_sha256": "8cc0c0095c55f77695bc96d72750c0eeb614f97d8fb39b4c4cfaaef035abcd5e",
+      "branch_lf_sha256": "abcd5ac90e6a2d56ff3456a049c4125244c86433b0cd310543a20805aa9fb9be"
+    },
+    {
+      "path": "templates/exams/admin_final_exam_applications.html",
+      "production_raw_sha256": "14136ede07242050f35a91a12a0a7f4164549bbf5fe9e3f2c18d994769a52d70",
+      "branch_lf_sha256": "5ae49e3161e325f65cd4c31e7204be94689bb7cbabd364096c8b18b1a6846dd9"
+    },
+    {
+      "path": "templates/exams/admin_final_exam_result.html",
+      "production_raw_sha256": "6fed099fe7788fb7eeae3f2b29fa5e87174a6df236882cc1456d83243c285b8a",
+      "branch_lf_sha256": "6fed099fe7788fb7eeae3f2b29fa5e87174a6df236882cc1456d83243c285b8a"
+    },
+    {
+      "path": "templates/exams/admin_manual_schedule.html",
+      "production_raw_sha256": "133139e15d707b44ffbad33a1a0ff4f42ed03b7be3109082aefe958280c218ae",
+      "branch_lf_sha256": "133139e15d707b44ffbad33a1a0ff4f42ed03b7be3109082aefe958280c218ae"
+    },
+    {
+      "path": "templates/exams/student_final_exam_apply.html",
+      "production_raw_sha256": "491559dd396660cb5c53fad5b5e3f4609e5525e0766fd3e37141dcb9cf218188",
+      "branch_lf_sha256": "491559dd396660cb5c53fad5b5e3f4609e5525e0766fd3e37141dcb9cf218188"
+    },
+    {
+      "path": "templates/includes/batch_end_summary.html",
+      "production_raw_sha256": "03c998beba8277d0fdf25dd97460e4f7ee4a6a06b79796fc016896aadf5c27b2",
+      "branch_lf_sha256": "731650f4224e777f0a5e5e2bc8a956a648cc5111cd43fe1e77f6f24346b3c8ee"
+    },
+    {
+      "path": "templates/includes/sidebar_master.html",
+      "production_raw_sha256": "d3de0f3e8d5a6d947de4244132b1cbbc570b7b53ea32361d0dfcfbb8c3c3ba2e",
+      "branch_lf_sha256": "d3de0f3e8d5a6d947de4244132b1cbbc570b7b53ea32361d0dfcfbb8c3c3ba2e"
+    },
+    {
+      "path": "templates/lms_admin/classroom_teaching_dashboard.html",
+      "production_raw_sha256": "57f81490a373895b27b046ff131332439d1dacfcada1d0f9babd5284d58407a1",
+      "branch_lf_sha256": "f442c9047a2143845d9f03fde7a6aa9818bd7d2726b0e51077e9262609847aea"
+    },
+    {
+      "path": "templates/meta_leads/mappings.html",
+      "production_raw_sha256": "e2c8be9c00507f94901a32a4d09c6000751c34c30210ba10e3c2a453fb005051",
+      "branch_lf_sha256": "a8065bab99c53cbb4dbd7a45d0efe33570f0a0ed6e95e306b7f1854c5f58c195"
+    },
+    {
+      "path": "templates/students/topic.html",
+      "production_raw_sha256": "ff97c175d3689acc2ad0b5f87cdba089611c0f258a71782aabed0f74aa095439",
+      "branch_lf_sha256": "df79530cd192f57e2da875d21eef99afbde2ee335e7d1ceba1bd5d8b93bd4d6c"
+    }
+  ]
+}

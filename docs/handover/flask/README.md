@@ -19,6 +19,10 @@ See [07 · Implementation status and release evidence](07-implementation-status.
 
 The first read-only production source/schema comparison is complete. A review branch proposes confirmed billing tenant/branch fixes and carries forward deployed invoice-booking/payment UI. [08 · Billing reconciliation](08-item05-billing-reconciliation.md) records what is addressed and what remains deferred. **No production deployment or migration was performed for this task; F-005 remains on hold.**
 
+## Production feature review · 28 December 2026
+
+PR #14 is merged into main and has not been deployed. [09 · Production feature reconciliation](09-production-feature-reconciliation.md) proposes the deployed exam, Meta routing and academy-day features for review. It records dump-based testing, local expiry-housekeeping effects and existing exam institute-stamp inconsistencies. F-005 remains on hold; no production deployment or data repair is included.
+
 ## What we're asking for
 
 | # | Item | Why | Dates we depend on |

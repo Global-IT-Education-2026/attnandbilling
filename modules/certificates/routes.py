@@ -11,6 +11,7 @@ from . import certificates_bp
 logger = logging.getLogger("app.certificates")
 from .services import EligibilityService, CertificateService
 from .automatic import find_certificate_candidates
+from services.branch_exam_grading import requires_staff_grading
 from .verifier import verify_certificate_number, verify_certificate_signed
 from .generator import get_certificate_render_data
 from .audit import log_certificate_action
@@ -175,7 +176,7 @@ def student_certificates_list():
         cur = conn.cursor()
         settings = EligibilityService.get_settings(cur)
         
-        if settings.get("auto_generate_certificates", 1) == 1:
+        if settings.get("auto_generate_certificates", 1) == 1 and not requires_staff_grading(cur, student_id):
             # Exams store a program ID; resolve its invoiced course before issuance.
             pass_threshold = settings.get("default_pass_percentage", 50.0)
             invoiced_courses = find_certificate_candidates(

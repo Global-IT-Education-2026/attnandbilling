@@ -99,7 +99,30 @@
       <h1>Final Exam Applications</h1>
       <div class="text-muted">Review profile-verified requests and approve the exam unlock date.</div>
     </div>
+    {% if session.get('role') == 'admin' %}
+      <a class="btn btn-primary fw-bold" href="{{ url_for('exams.manual_schedule_final_exams') }}">
+        Manually Schedule Exams
+      </a>
+    {% endif %}
   </div>
+
+  {% if show_ccba_workbook %}
+    <section class="queue-card p-3 mb-3">
+      <h2 class="h5">CCBA bulk marks · Branch 3</h2>
+      <p class="text-muted mb-3">Fill both marks for each student you want to update. Leave both cells blank to skip that student.</p>
+      <div class="d-flex flex-wrap gap-3 align-items-end">
+        <a class="btn btn-outline-primary" href="{{ url_for('exams.ccba_marks') }}">Download Excel</a>
+        <form class="d-flex flex-wrap gap-2 align-items-end" method="post" enctype="multipart/form-data" action="{{ url_for('exams.ccba_marks') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div>
+            <label for="marks-file" class="form-label">Completed Excel workbook</label>
+            <input id="marks-file" class="form-control" type="file" name="marks_file" accept=".xlsx" required>
+          </div>
+          <button class="btn btn-primary" type="submit">Upload marks</button>
+        </form>
+      </div>
+    </section>
+  {% endif %}
 
   <div class="queue-card">
     {% if applications %}
@@ -110,6 +133,7 @@
               <th>ID</th>
               <th>Student</th>
               <th>Program</th>
+              <th>Assignments / Projects</th>
               <th>Verified Details</th>
               <th>Exam Date</th>
               <th>Status</th>
@@ -131,6 +155,26 @@
                   <div class="student-main">{{ app.program_name or 'Program removed' }}</div>
                   {% if app.course_name %}
                     <div class="student-sub">{{ app.course_name }}</div>
+                  {% endif %}
+                </td>
+                <td>
+                  <div class="student-main">
+                    {{ app.assignment_check.submitted }} / {{ app.assignment_check.total }} submitted
+                  </div>
+                  {% if app.assignment_check.missing %}
+                    <div class="student-sub text-warning fw-bold">
+                      {{ app.assignment_check.missing }} pending — review project evidence
+                    </div>
+                    <details class="mt-1">
+                      <summary class="small text-primary" style="cursor:pointer;">View pending work</summary>
+                      <ul class="small mb-0 mt-1 ps-3">
+                        {% for assignment in app.assignment_check.pending %}
+                          <li>{{ assignment.chapter_title }} &rsaquo; {{ assignment.topic_title }} — {{ assignment.assignment_title }} ({{ assignment.action_label }})</li>
+                        {% endfor %}
+                      </ul>
+                    </details>
+                  {% else %}
+                    <div class="student-sub text-success fw-bold">All submitted</div>
                   {% endif %}
                 </td>
                 <td>
@@ -173,6 +217,8 @@
                     <a href="{{ url_for('certificates.student_certificate_view', cert_id=app.certificate_id) }}" class="student-main text-success" target="_blank" style="font-weight:700; text-decoration:underline;">
                       {{ app.certificate_number }}
                     </a>
+                  {% elif app.branch_id == 3 and app.score_percent is not none %}
+                    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('exams.admin_final_exam_result', application_id=app.id) }}">Review marks</a>
                   {% elif app.score_percent is not none and app.score_percent >= pass_threshold %}
                     <form method="post" action="{{ url_for('exams.admin_generate_certificate', application_id=app.id) }}" style="display:inline;">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -186,7 +232,8 @@
                 <td class="sticky-actions-col text-center">
                   {% if app.status == 'PENDING' %}
                     <div class="action-row justify-content-center">
-                      <form method="post" action="{{ url_for('exams.approve_final_exam_application', application_id=app.id) }}">
+                      <form method="post" action="{{ url_for('exams.approve_final_exam_application', application_id=app.id) }}"
+                            {% if app.assignment_check.missing %}onsubmit="return confirm('This student has {{ app.assignment_check.missing }} pending assignment(s). Approve only if the project or other completion evidence is acceptable. Continue?');"{% endif %}>
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-sm btn-success fw-bold px-3 shadow-sm">✓ Approve</button>
                       </form>
