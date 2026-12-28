@@ -60,7 +60,7 @@ def verify_evidence(path, digest, target, action, backup_id, manifest_digest, no
     for field in ("ticket", "verified_by", "freeze_owner"):
         if not isinstance(data.get(field), str) or not data[field].strip():
             raise Refused("Freeze evidence needs a ticket, verifier and freeze owner.")
-    if data["verified_by"] == data["freeze_owner"]:
+    if data["verified_by"].strip().casefold() == data["freeze_owner"].strip().casefold():
         raise Refused("A second operator must verify the freeze and drain.")
     checks = data.get("checks")
     if not isinstance(checks, dict) or any(checks.get(check) is not True for check in FREEZE_CHECKS):
@@ -152,7 +152,7 @@ def verify_write_schema(db):
         raise Refused("Cascading institute references require review.")
 
 
-def verify_dependency_plans(db, manifest):
+def verify_dependency_plans(db, manifest, *, lock=False):
     # Include malformed institute stamps. Point lookups avoid a full index scan for
     # a large IN list, including on small or recently emptied dependency tables.
     lookups = []
@@ -172,7 +172,7 @@ def verify_dependency_plans(db, manifest):
             raise Refused(f"Missing visible leading index for {table}.{column}; separately review schema.")
         index = usable[0]
         sql = f"SELECT 1 AS present FROM {table} FORCE INDEX (`{index}`) WHERE {column} = %s"
-        plan = db.rows("EXPLAIN " + sql + " FOR SHARE", (ids[0],))
+        plan = db.rows("EXPLAIN " + sql, (ids[0],), lock=lock)
         if len(plan) != 1 or plan[0]["key"] != index or plan[0]["type"] not in {"range", "ref", "const"}:
             raise Refused(f"Review a selective {table}.{column} lock plan before running writes.")
         lookups.append((sql, ids))
@@ -215,8 +215,9 @@ def transact(conn, manifest, target, action, *, path=None, cipher=None, backup_i
         identity = db.identity()
         if (identity.get("db"), identity.get("server_uuid")) != (target["database"], target["server_uuid"]):
             raise Refused("Connected database/server UUID differs from the approved target.")
-        if write:
-            verify_write_schema(db)
+        verify_write_schema(db)
+        if not write:
+            verify_dependency_plans(db, manifest)
         state, before = local._inspect(db, manifest, write, check_dependents=not write)
         if any(row["status"] != "APPROVED" for row in before["applications"]):
             raise Refused("Frozen applications no longer all have APPROVED status.")
@@ -224,7 +225,7 @@ def transact(conn, manifest, target, action, *, path=None, cipher=None, backup_i
         if not write or (action == "apply" and state == "already_repaired"):
             conn.rollback()
             return summary
-        lookups = verify_dependency_plans(db, manifest)
+        lookups = verify_dependency_plans(db, manifest, lock=True)
         require_no_locked_dependents(db, lookups)
         metadata = {"version": 1, "target": target, "backup_id": backup_id,
                     "manifest_sha256": local.manifest_hash(manifest)}

@@ -62,7 +62,7 @@ def evidence(now):
 
 
 @pytest.mark.parametrize("change", ["ok", "expired", "future", "overlong", "digest", "target",
-                                    "operation", "in_flight", "manual_job", "same_operator"])
+                                    "operation", "in_flight", "manual_job", "same_operator", "same_operator_normalized"])
 def test_freeze_requires_fresh_pinned_independent_drain_for_both_write_modes(tmp_path, change):
     now = datetime.now(timezone.utc)
     data = evidence(now)
@@ -80,6 +80,9 @@ def test_freeze_requires_fresh_pinned_independent_drain_for_both_write_modes(tmp
         data["checks"].pop("scheduled_and_manual_jobs_blocked")
     if change == "same_operator":
         data["verified_by"] = data["freeze_owner"]
+    if change == "same_operator_normalized":
+        data["verified_by"] = "  Straße "
+        data["freeze_owner"] = "STRASSE"
     path = tmp_path / "freeze.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     digest = sha256(path.read_bytes()).hexdigest() if change != "digest" else "0" * 64
@@ -202,6 +205,33 @@ def test_dry_run_uses_server_enforced_read_only(repair_db, write_lab, monkeypatc
     with pytest.raises(pymysql.MySQLError) as exc:
         run("dry-run")
     assert exc.value.args[0] == 1792
+
+
+@pytest.mark.parametrize("repair_db", ["mysql"], indirect=True)
+@pytest.mark.parametrize(("defect", "error"), [
+    ("index", "Missing visible leading index"),
+    ("trigger", "Exam table triggers require review"),
+    ("cascade", "Cascading institute references require review"),
+])
+def test_dry_run_refuses_schema_defects_before_freeze(repair_db, write_lab, defect, error):
+    if defect == "index":
+        mutate(repair_db, "DROP INDEX attempt_lookup ON lms_final_exam_staff_marks")
+    elif defect == "trigger":
+        mutate(repair_db, """CREATE TRIGGER exam_update BEFORE UPDATE ON lms_final_exam_attempts
+            FOR EACH ROW SET NEW.score_percent = OLD.score_percent""")
+    else:
+        mutate(repair_db, "ALTER TABLE lms_final_exam_attempts ADD UNIQUE KEY stamp_ref (id,institute_id)")
+        mutate(repair_db, """CREATE TABLE affected_child (attempt_id INT, institute_id INT,
+            FOREIGN KEY (attempt_id,institute_id) REFERENCES lms_final_exam_attempts (id,institute_id)
+            ON UPDATE CASCADE)""")
+    before = snapshot(repair_db)
+    # Use the lab inspection identity so trigger metadata is visible.
+    with closing(repair_db()) as conn:
+        identity = prod.local.Database(conn).identity()
+        target = {"database": identity["db"], "server_uuid": identity["server_uuid"]}
+        with pytest.raises(prod.Refused, match=error):
+            prod.transact(conn, prod.local.load_manifest(), target, "dry-run")
+    assert snapshot(repair_db) == before
 
 
 @pytest.mark.parametrize("repair_db", ["mysql"], indirect=True)
