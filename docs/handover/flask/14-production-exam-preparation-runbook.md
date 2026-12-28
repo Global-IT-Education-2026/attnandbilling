@@ -45,3 +45,21 @@ After commit, verify exactly 60/53 corrected and zero remaining cohort mismatche
 - The audit recorded certificate job digest `sha256:9c2dd835d6060dcf46c34352b15e7bdc8f081933b64b667b122c2b9b5335e333`. Local source shows a 24-hour candidate cutoff, institute-scoped ownership joins, active-certificate exclusion and a second eligibility check before issuance. The local CLI calls `get_current_institute_id(default=1)`; verify how the deployed entry point supplies tenant context and whether it processes multiple institutes. The local issuance service rejects automatic issuance for staff-graded branches. Inspect the actual job layers and entry point independently for tenant context and manual-graded, improvement and duplicate-issuance cases. The digest and its behavior remain **unverified in this workspace**.
 - Audit-recorded fee-reminder job digest `sha256:ab5e19ea10cbf77db2e00c432195b3dfbe28951a8a467677da2d729e047134f1`. The local implementation can send SMS, so execution is unsuitable for diagnosis. Read sanitized execution logs only. The failure cause is **unverified**. No Cloud SDK or application default credentials were available here for the registry or log audit, and no jobs were run.
 - `instance/28_12_2026.sql` (expected SHA-256 `0b5ce573d9b7a80705947bedf07f7050d670a0516948bccffa5ed5285629fee5`) and the original private audit bundle were unavailable. Dump verification and MySQL 8.0.46 or Cloud SQL restore rehearsal remain blocked. Earlier PR #16 dump results are historical evidence. No cloud operations were performed.
+
+## Test evidence
+
+Tested implementation commit: `dcbe52bd4b881acee8462bf748207593e1143ad9`. The evidence update is documentation only.
+
+| Check | Result |
+|---|---|
+| Complete Python suite | 856 passed, 3 skipped in 244.38 seconds. The SQLite-only Meta case and POSIX-only file test were skipped. The opt-in Cashfree MySQL case skipped in this run and passed separately below. |
+| PR #16 guarded local repair | 39 passed: 18 SQLite, 18 disposable MySQL 9.4.0-commercial, 3 operator guards |
+| Production runner | 30 passed: 11 disposable MySQL 9.4.0-commercial, 19 operator guards. One POSIX file/permission test skipped on Windows. The MySQL lab verified authenticated ciphertext in memory, real column grants, an enforced read-only session, lock plans, concurrent inserts, cascade refusal, exact fingerprints, idempotency and inverse rollback. |
+| CRM and attendance routes | 19 SQLite tests passed, including CSRF and crafted foreign lead IDs |
+| Focused repair, exam, certificate, finance, CRM, reports and PDF suite | 397 passed, 2 skipped. Skips were POSIX file/permission verification and one SQLite case that requires a MySQL Meta routing store; its MySQL case passed. |
+| Report and export fixture isolation | 24 focused SQLite report checks passed |
+| Cashfree MySQL opt-in | 1 passed on disposable MySQL 9.4.0-commercial. |
+| JavaScript suite | 49 passed |
+| MySQL 8.0.46 private dump and restored Cloud SQL clone | Blocked. No fresh database-wide compare, 53 Institute 2 reads, 53 Institute 1 denials, workbook membership, or restore/freeze rehearsal. |
+
+Run `python -m pytest tests` in an isolated test environment with the project dependencies, `pytest`, and `pypdf`. Set a disposable `SECRET_KEY`, `APP_ENV=testing`, and `DB_TYPE=sqlite`; use a fresh pytest temporary directory. To include the synthetic MySQL tests, put the local `mysqld` executable on PATH and set `ERP_RUN_MYSQL_TESTS=1`. Fixtures bind disposable servers to loopback. Set `CASHFREE_RUN_MYSQL_TESTS=1` to include the opt-in gateway concurrency test. Run `node --test tests/*.test.cjs` for browser-side regressions.
