@@ -25,7 +25,7 @@ ACK = "Institute 2 Branch 3: 60 applications, 53 attempts, institute_id only"
 FREEZE_CHECKS = (
     "custom_domains_blocked", "direct_urls_blocked", "tagged_urls_blocked",
     "in_flight_requests_drained", "scheduled_and_manual_jobs_blocked",
-    "running_jobs_drained", "repair_tables_trigger_free",
+    "running_jobs_drained", "repair_tables_trigger_free", "no_cascading_institute_references",
     "target_grants_and_lock_plans_verified", "backup_completed_and_recoverable",
 )
 COHORT = {"institute_id": 2, "branch_id": 3, "applications": 60, "attempts": 53}
@@ -127,6 +127,31 @@ def save_backup(path, cipher, payload):
     return digest
 
 
+def verify_write_schema(db):
+    tables = db.rows("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
+        ('lms_final_exam_applications','lms_final_exam_attempts',
+         'lms_final_exam_staff_marks','certificates')""")
+    if len(tables) != 4 or any(row["ENGINE"] != "InnoDB" for row in tables):
+        raise Refused("Exam and dependency tables must all use InnoDB.")
+    triggers = db.rows("""SELECT COUNT(*) AS present FROM information_schema.TRIGGERS
+        WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE IN
+        ('lms_final_exam_applications','lms_final_exam_attempts')""")
+    if triggers[0]["present"]:
+        raise Refused("Exam table triggers require review.")
+    cascades = db.rows("""SELECT COUNT(*) AS present
+        FROM information_schema.KEY_COLUMN_USAGE k
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+          ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+         AND r.TABLE_NAME=k.TABLE_NAME
+        WHERE k.REFERENCED_TABLE_SCHEMA=DATABASE()
+          AND k.REFERENCED_TABLE_NAME IN ('lms_final_exam_applications','lms_final_exam_attempts')
+          AND k.REFERENCED_COLUMN_NAME='institute_id'
+          AND r.UPDATE_RULE IN ('CASCADE','SET NULL','SET DEFAULT')""")
+    if cascades[0]["present"]:
+        raise Refused("Cascading institute references require review.")
+
+
 def verify_dependency_plans(db, manifest):
     # Include malformed institute stamps. Point lookups avoid a full index scan for
     # a large IN list, including on small or recently emptied dependency tables.
@@ -191,17 +216,7 @@ def transact(conn, manifest, target, action, *, path=None, cipher=None, backup_i
         if (identity.get("db"), identity.get("server_uuid")) != (target["database"], target["server_uuid"]):
             raise Refused("Connected database/server UUID differs from the approved target.")
         if write:
-            tables = db.rows("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
-                WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
-                ('lms_final_exam_applications','lms_final_exam_attempts',
-                 'lms_final_exam_staff_marks','certificates')""")
-            if len(tables) != 4 or any(row["ENGINE"] != "InnoDB" for row in tables):
-                raise Refused("Exam and dependency tables must all use InnoDB.")
-            triggers = db.rows("""SELECT COUNT(*) AS present FROM information_schema.TRIGGERS
-                WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE IN
-                ('lms_final_exam_applications','lms_final_exam_attempts')""")
-            if triggers[0]["present"]:
-                raise Refused("Exam table triggers require review.")
+            verify_write_schema(db)
         state, before = local._inspect(db, manifest, write, check_dependents=not write)
         if any(row["status"] != "APPROVED" for row in before["applications"]):
             raise Refused("Frozen applications no longer all have APPROVED status.")

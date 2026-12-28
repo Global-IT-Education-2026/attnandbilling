@@ -205,7 +205,7 @@ def test_dry_run_uses_server_enforced_read_only(repair_db, write_lab, monkeypatc
 
 
 @pytest.mark.parametrize("repair_db", ["mysql"], indirect=True)
-@pytest.mark.parametrize("failure", ["mixed", "new_marks", "index", "readback", "after_update", "inverse_drift", "expired"])
+@pytest.mark.parametrize("failure", ["mixed", "new_marks", "index", "cascade", "readback", "after_update", "inverse_drift", "expired"])
 def test_refusal_or_atomic_rollback_leaves_rows_unchanged(repair_db, write_lab, monkeypatch, failure):
     run, _ = write_lab
     row = prod.local.load_manifest()["attempts"][0]
@@ -215,6 +215,11 @@ def test_refusal_or_atomic_rollback_leaves_rows_unchanged(repair_db, write_lab, 
         mutate(repair_db, "INSERT INTO lms_final_exam_staff_marks VALUES (8,%s,12)", (row["id"],))
     if failure == "index":
         mutate(repair_db, "DROP INDEX attempt_lookup ON lms_final_exam_staff_marks")
+    if failure == "cascade":
+        mutate(repair_db, "ALTER TABLE lms_final_exam_attempts ADD UNIQUE KEY stamp_ref (id,institute_id)")
+        mutate(repair_db, """CREATE TABLE affected_child (attempt_id INT, institute_id INT,
+            FOREIGN KEY (attempt_id,institute_id) REFERENCES lms_final_exam_attempts (id,institute_id)
+            ON UPDATE CASCADE)""")
     if failure == "readback":
         def unreadable(*args):
             raise prod.Refused("injected backup readback failure")
