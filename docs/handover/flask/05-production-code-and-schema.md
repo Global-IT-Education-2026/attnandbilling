@@ -3,6 +3,12 @@
 **From:** the Global IT ERP (Django) project · **Sent by:** Naveen Lakshman · **Added:** 11 December 2026
 **Questions, plus one request (7).** The answers decide what we read for the 1 April 2027 billing cut-over.
 
+## Item 05 review update · 27 December 2026
+
+The approved first reconciliation pass is documented in [08 · Billing reconciliation](08-item05-billing-reconciliation.md). It records the current pinned production image and schema metadata, confirmed tenant/branch gaps, proposed fixes and deferred module differences. **The branch is for review only; no production code or data has changed during this task.**
+
+All 12 finance/admissions tables and their 111 required columns are present in the audited production schema, and the migration files exist on main. Billing workflow and source parity remain separate questions: main and the deployed billing module differ in 23 functions. Production-only exam/CRM components still prevent closing the complete repository/runtime reconciliation request. F-005 stays on hold.
+
 ## Flask delivery update · 25 December 2026
 
 **PR #9 is merged and deployed; complete production-source reconciliation remains open.** The release checkout was `main` at `abc64dbe16b3746ef3d82745671a4924a138a7d6`.

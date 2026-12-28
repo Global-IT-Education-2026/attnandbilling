@@ -18,6 +18,11 @@ from test_student_payment_links import linked
 def collection(linked):
     conn = linked.connect()
     conn.execute('ALTER TABLE installment_plans ADD COLUMN remarks TEXT')
+    conn.execute("CREATE TABLE institute_memberships (institute_id INTEGER,user_id INTEGER,membership_role TEXT,is_active INTEGER)")
+    conn.execute("INSERT INTO institute_memberships VALUES (1,10,'staff',1),(2,20,'institute_admin',1)")
+    conn.execute("CREATE TABLE branches (id INTEGER PRIMARY KEY,institute_id INTEGER,branch_name TEXT,is_active INTEGER)")
+    conn.execute("INSERT INTO branches VALUES (3,1,'Own branch',1),(8,2,'Foreign branch',1)")
+
     conn.commit()
     conn.close()
     app = Flask(__name__)
@@ -118,15 +123,12 @@ def test_receipt_checkout_csp_allows_only_the_configured_gateway(collection, mod
     assert f'data-mode="{mode}"' in page.text
 
 
-@pytest.mark.parametrize('unavailable', ['no_keys', 'other_merchant', 'not_billing_staff'])
+@pytest.mark.parametrize('unavailable', ['no_keys', 'other_merchant'])
 def test_manual_collection_remains_available_without_cashfree(collection, unavailable):
     if unavailable == 'no_keys':
         collection.app.config['CASHFREE_SECRET_KEY'] = ''
     elif unavailable == 'other_merchant':
         collection.app.config['CASHFREE_INSTITUTE_ID'] = 2
-    else:
-        with collection.client.session_transaction() as state:
-            state['role'] = 'viewer'
     page = collection.client.get('/billing/receipt/new?invoice_id=101')
     assert page.status_code == 200
     assert 'cashfree-payment-form' not in Forms(page.text).forms
@@ -141,8 +143,7 @@ def test_receipt_cannot_view_or_post_other_tenants_invoice(collection, method, i
     token = Forms(own_page.text).forms['manual-receipt-form']['inputs']['csrf_token']['value']
     response = getattr(collection.client, method)(f'/billing/receipt/new?invoice_id={invoice_id}',
         headers={'X-CSRFToken': token}, data={'amount_received':'100', 'payment_mode':'cash'})
-    assert response.status_code == 302
-    assert response.location.endswith('/billing/invoices')
+    assert response.status_code == 404
     assert not read(collection.ledger, 'SELECT * FROM receipts')
 
 
@@ -199,3 +200,11 @@ def test_manual_receipt_still_records_and_reduces_next_online_balance(collection
     assert not collection.ledger.calls
     amount = Forms(collection.client.get('/billing/receipt/new?invoice_id=101').text).forms['cashfree-payment-form']['inputs']['amount']
     assert amount['value'] == amount['max'] == '750.00'
+
+
+def test_non_billing_role_cannot_open_manual_or_online_collection(collection):
+    with collection.client.session_transaction() as state:
+        state['role']='viewer'
+    assert collection.client.get('/billing/receipt/new?invoice_id=101').status_code==403
+    assert not read(collection.ledger,'SELECT * FROM receipts')
+    assert not collection.ledger.calls

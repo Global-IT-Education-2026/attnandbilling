@@ -222,6 +222,14 @@ def test_foreign_invoice_sms_is_not_sent(linked, monkeypatch):
 
 
 def test_manual_reminder_adds_payment_link_to_sent_and_logged_message(linked, monkeypatch):
+    conn=linked.connect()
+    conn.executescript("""
+        CREATE TABLE institute_memberships (institute_id INTEGER,user_id INTEGER,membership_role TEXT,is_active INTEGER);
+        INSERT INTO institute_memberships VALUES (1,10,'staff',1);
+        CREATE TABLE branches (id INTEGER,institute_id INTEGER);
+        INSERT INTO branches VALUES (3,1);
+    """)
+    conn.commit();conn.close()
     messages = []
     monkeypatch.setattr(routes, 'send_sms', lambda phone,message: messages.append(message) or {'success':True})
     with linked.app.test_request_context('/billing/reminder/send-sms', method='POST',

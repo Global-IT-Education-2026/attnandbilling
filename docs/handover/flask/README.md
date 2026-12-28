@@ -15,6 +15,10 @@ The new Django ERP is replacing the Flask ERP module by module. Head Office **bi
 
 See [07 · Implementation status and release evidence](07-implementation-status.md) for delivered work, validation and remaining actions. This copy now includes Flask delivery updates alongside the original requirements.
 
+## Item 05 review · 27 December 2026
+
+The first read-only production source/schema comparison is complete. A review branch proposes confirmed billing tenant/branch fixes and carries forward deployed invoice-booking/payment UI. [08 · Billing reconciliation](08-item05-billing-reconciliation.md) records what is addressed and what remains deferred. **No production deployment or migration was performed for this task; F-005 remains on hold.**
+
 ## What we're asking for
 
 | # | Item | Why | Dates we depend on |
@@ -22,7 +26,7 @@ See [07 · Implementation status and release evidence](07-implementation-status.
 | [01](01-security-findings.md) + [02](02-FLASK-FIX-001-export-allowlist.md) | **Data export F-001–F-004: deployed in PR #9 on 25 Dec. F-005: blocked by incorrect email addresses; implementation on hold.** | Export scope, safe columns, authorization, formula escaping and audit logging are fixed; portal activation is separate | Export release complete · F-005 blocked; revised approach/date to be agreed |
 | [03](03-head-office-lock-MIG-07.md) | **Head Office lock from 1 April 2027** | After the cut-over, Head Office edits students, courses and billing only in Django | Agree the spec **by Fri 15 Jan 2027** · on Flask staging **by Fri 26 Feb** · on production, switched off, **by Mon 22 Mar** · activates **Thu 1 Apr 00:00 IST** |
 | [04](04-one-way-copy-requirements.md) | **One-way copy from Django into Flask tables** | Flask LMS, student portal, attendance and certificates keep working for Head Office after 1 April | Answers to our questions **by Fri 15 Jan** · staging database access **by Fri 12 Feb** · staging test with your LMS/portal **by Fri 5 Mar** · production access **by Mon 22 Mar** |
-| [05](05-production-code-and-schema.md) | **Added 11 Dec: which code runs in production**, and a request to **merge the deployed branch into `main`**. 32 production tables (finance ledger, HR) come from unmerged branches | Billing reconciliation and the 1 April migration must read what Flask really writes | Answers **by Fri 8 Jan 2027**, with the pack acceptance |
+| [05](05-production-code-and-schema.md) | **Which code runs in production:** [27 Dec billing review](08-item05-billing-reconciliation.md). Finance/HR migrations now exist on main; full source parity remains open | Billing reconciliation and the 1 April migration must read what Flask really writes | Answers **by Fri 8 Jan 2027**, with the pack acceptance |
 | [06](06-student-intake-changes.md) | **New student intake: partially complete; gender option deployed in PR #9.** Which templates print address and parent fields, new labels for new Django-written records only (existing records keep their meaning), blanks for new students, how leads are marked converted, what `course_admissions` means, and a **safe portal activation and reset** (F-005) before Django switches activation on | New Head Office students arrive from Django with a shorter record from 1 April | Answers **by Fri 15 Jan 2027** (with 04) · the safe portal flow: your date, before 1 April |
 | 04 §5 | **Notice of schema changes** on the Flask tables we read | Our comparison reports, data migration and copy depend on them | Ongoing, **two weeks' notice** until the last Flask module is retired |
 
