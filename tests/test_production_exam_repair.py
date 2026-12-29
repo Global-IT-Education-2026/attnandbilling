@@ -4,8 +4,10 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
 from cryptography.fernet import Fernet, InvalidToken
+from google.cloud.sql import connector as cloud_sql
 import pymysql
 import pytest
 
@@ -20,6 +22,41 @@ def cli_args():
         "--server-uuid", prod.SERVER_UUID, "--user", "test_reader",
         "--manifest-sha256", prod.local.manifest_hash(prod.local.load_manifest()),
     ]
+
+
+@pytest.mark.parametrize(("ip_args", "expected"), [
+    ([], cloud_sql.IPTypes.PRIVATE),
+    (["--ip-type", "private"], cloud_sql.IPTypes.PRIVATE),
+    (["--ip-type", "public"], cloud_sql.IPTypes.PUBLIC),
+])
+def test_cli_passes_ip_type_to_cloud_sql_connector(monkeypatch, ip_args, expected):
+    connector_factory = MagicMock()
+    connector = connector_factory.return_value.__enter__.return_value
+    transact = Mock(return_value={"state": "pending", "changed_fields": 0})
+    monkeypatch.setattr(cloud_sql, "Connector", connector_factory)
+    monkeypatch.setattr(prod, "transact", transact)
+    monkeypatch.setenv("EXAM_REPAIR_MYSQL_PASSWORD", "synthetic-test-only")
+
+    prod.main(cli_args() + ip_args)
+
+    connector_factory.assert_called_once_with(ip_type=expected, refresh_strategy="LAZY", timeout=15)
+    assert connector.connect.call_args.args == (prod.INSTANCE, "pymysql")
+    assert transact.call_args.args[2:] == (
+        {"instance": prod.INSTANCE, "database": prod.DATABASE, "server_uuid": prod.SERVER_UUID},
+        "dry-run",
+    )
+    connector.connect.return_value.close.assert_called_once_with()
+
+
+def test_cli_rejects_unknown_ip_type_before_connecting(monkeypatch, capsys):
+    connector_factory = Mock()
+    monkeypatch.setattr(cloud_sql, "Connector", connector_factory)
+
+    with pytest.raises(SystemExit, match="2"):
+        prod.main(cli_args() + ["--ip-type", "other"])
+
+    assert "invalid choice" in capsys.readouterr().err
+    connector_factory.assert_not_called()
 
 
 @pytest.mark.parametrize("index,value", [
@@ -130,8 +167,12 @@ def write_lab(repair_db, monkeypatch):
         target = {"instance": "disposable-fixture:test:local", "database": target["db"],
                   "server_uuid": target["server_uuid"]}
         db.execute("ALTER TABLE lms_final_exam_staff_marks ADD PRIMARY KEY (institute_id, attempt_id)").close()
-        db.execute("CREATE INDEX attempt_lookup ON lms_final_exam_staff_marks(attempt_id)").close()
-        db.execute("CREATE INDEX certificate_student ON certificates(student_id)").close()
+        migration = Path(prod.__file__).resolve().parents[1] / "migrations/20261228_branch3_exam_repair_indexes.sql"
+        sql = "\n".join(line for line in migration.read_text(encoding="utf-8").splitlines()
+                        if not line.startswith("--"))
+        for statement in sql.split(";"):
+            if statement.strip():
+                db.execute(statement).close()
         fixture_user = "test_" + target["database"]
         db.execute(f"CREATE USER '{fixture_user}'@'localhost' IDENTIFIED BY 'synthetic-test-only'").close()
         db.execute(f"GRANT SELECT ON `{target['database']}`.* TO '{fixture_user}'@'localhost'").close()
@@ -215,7 +256,7 @@ def test_dry_run_uses_server_enforced_read_only(repair_db, write_lab, monkeypatc
 ])
 def test_dry_run_refuses_schema_defects_before_freeze(repair_db, write_lab, defect, error):
     if defect == "index":
-        mutate(repair_db, "DROP INDEX attempt_lookup ON lms_final_exam_staff_marks")
+        mutate(repair_db, "DROP INDEX ix_exam_staff_marks_attempt_id ON lms_final_exam_staff_marks")
     elif defect == "trigger":
         mutate(repair_db, """CREATE TRIGGER exam_update BEFORE UPDATE ON lms_final_exam_attempts
             FOR EACH ROW SET NEW.score_percent = OLD.score_percent""")
@@ -244,7 +285,7 @@ def test_refusal_or_atomic_rollback_leaves_rows_unchanged(repair_db, write_lab, 
     if failure == "new_marks":
         mutate(repair_db, "INSERT INTO lms_final_exam_staff_marks VALUES (8,%s,12)", (row["id"],))
     if failure == "index":
-        mutate(repair_db, "DROP INDEX attempt_lookup ON lms_final_exam_staff_marks")
+        mutate(repair_db, "DROP INDEX ix_exam_staff_marks_attempt_id ON lms_final_exam_staff_marks")
     if failure == "cascade":
         mutate(repair_db, "ALTER TABLE lms_final_exam_attempts ADD UNIQUE KEY stamp_ref (id,institute_id)")
         mutate(repair_db, """CREATE TABLE affected_child (attempt_id INT, institute_id INT,
