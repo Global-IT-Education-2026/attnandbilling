@@ -31,7 +31,7 @@ PR #15 is merged. [10 · Branch 3 exam institute repair](10-branch3-exam-institu
 
 PR #16 merged the local repair; PR #17 added handover docs [11](11-production-exam-audit-release-plan.md), [12](12-next-agent-production-exam-handover.md) and [13](13-next-agent-copy-ready-prompt.md); PR #18 added the production runner and [14 · Production exam preparation runbook](14-production-exam-preparation-runbook.md); PR #19 added `--ip-type {private,public}` and the standalone index DDL.
 
-**Completed on 28 Dec 2026:** Both lookup indexes were added online, and all **113 `institute_id` stamps (`1 -> 2`)** were repaired atomically with verified **0 / 0** remaining mismatches. See [15 · Branch 3 production repair completion & next handover](15-branch3-production-repair-completion.md) for full verification evidence and tomorrow's Codex tasks. Web rollout of latest `main`, the `automatic-fee-reminders` `message_text` overflow fix, and **F-005** (still on hold) remain separate items.
+**Completed on 28–29 Dec 2026:** Both lookup indexes were added online, all **113 `institute_id` stamps (`1 -> 2`)** were repaired atomically (`0 / 0` mismatches), `reminder_logs.message_text` was widened to `TEXT NOT NULL` (PR #20, `1058` rows preserved), and `main` (`afed3b3`) was rolled out to `global-it-erp-production-release-afed3b3` with live Institute 1 & Institute 2 browser verification passing. See [15 · Branch 3 repair completion](15-branch3-production-repair-completion.md) and [16 · Release completion · 29 Dec 2026](16-release-completion-2026-12-29.md). **F-005 stays on hold.**
 
 ## What we're asking for
 
