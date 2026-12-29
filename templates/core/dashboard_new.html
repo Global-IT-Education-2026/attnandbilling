@@ -15,15 +15,29 @@
 
 </header>
 
-<section class="card mb-3" aria-labelledby="today-metrics">
-  <div class="card-body">
-    <h2 class="h6 mb-3" id="today-metrics">Today</h2>
-    <dl class="row row-cols-2 row-cols-md-4 mb-0">
-      <div class="col"><dt>New leads</dt><dd>{{ today_new_leads }}</dd></div>
-      <div class="col"><dt>New students</dt><dd>{{ today_new_students }}</dd></div>
-      <div class="col"><dt>Invoices</dt><dd>{{ today_invoices }}</dd></div>
-      <div class="col"><dt>Net collections</dt><dd>₹{{ "{:,.2f}".format(today_cash) }}</dd></div>
-    </dl>
+<section class="mb-4" aria-labelledby="today-metrics">
+  <h2 class="dashboard-sec-title" id="today-metrics">Today</h2>
+  <div class="kpi-card">
+    <div class="kpi-body">
+      <dl class="row row-cols-2 row-cols-xl-4 g-3 mb-0">
+        <div class="col">
+          <dt class="kpi-label">New leads</dt>
+          <dd class="kpi-value text-leads mb-0">{{ today_new_leads }}</dd>
+        </div>
+        <div class="col">
+          <dt class="kpi-label">New students</dt>
+          <dd class="kpi-value text-students mb-0">{{ today_new_students }}</dd>
+        </div>
+        <div class="col">
+          <dt class="kpi-label">Invoices</dt>
+          <dd class="kpi-value mb-0">{{ today_invoices }}</dd>
+        </div>
+        <div class="col">
+          <dt class="kpi-label">Net collections</dt>
+          <dd class="kpi-value text-revenue text-break mb-0">₹{{ "{:,.2f}".format(today_cash) }}</dd>
+        </div>
+      </dl>
+    </div>
   </div>
 </section>
 
