@@ -200,7 +200,7 @@
         <p>₹ {{ "%.2f"|format(write_off.total_amount) }}</p>
       </div>
       <div class="detail-item">
-        <label>Amount Paid</label>
+        <label>Paid at Write-off</label>
         <p style="color: #28a745;">₹ {{ "%.2f"|format(write_off.paid_amount) }}</p>
       </div>
       <div class="detail-item">
@@ -260,14 +260,19 @@
     <div class="row">
       <div class="col-md-6">
         <div class="amount-box warning">
-          <p>Amount Written Off</p>
+          <p>Original Amount Written Off</p>
           <div class="amount">₹ {{ "%.2f"|format(write_off.amount_written_off) }}</div>
         </div>
       </div>
       <div class="col-md-6">
         <div class="amount-box">
-          <p>Balance Recovered</p>
-          <div class="amount">₹ {{ "%.2f"|format(write_off.total_amount - write_off.paid_amount - write_off.amount_written_off) }}</div>
+          {% if balance is not none %}
+            <p>Current Outstanding</p>
+            <div class="amount">₹ {{ "%.2f"|format(balance.outstanding / 100) }}</div>
+          {% else %}
+            <p>Balance After Write-off (Recorded)</p>
+            <div class="amount">₹ {{ "%.2f"|format(write_off.total_amount - write_off.paid_amount - write_off.amount_written_off) }}</div>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -317,54 +322,65 @@
         </p>
       </div>
 
-      {% if expense %}
+      {% if reversal %}
         <div class="timeline-item">
-          <div class="timeline-label">Logged as Expense</div>
-          <p class="timeline-text">
-            ✓ Expense ID: {{ expense.reference_no }} 
-            <br><small class="text-muted">Amount: ₹{{ "%.2f"|format(expense.amount) }}</small>
-          </p>
+          <div class="timeline-label"><span class="badge bg-secondary">Reversed</span></div>
+          <p class="timeline-text">Effective {{ reversal.effective_date | format_datetime }} · ₹{{ "%.2f"|format(reversal.amount_paise / 100) }}</p>
+          <p class="mb-1">{{ reversal.reason }}</p>
+          <p class="small text-muted mb-1">Recorded {{ reversal.recorded_at | format_datetime }} by {{ reversal.actor_name or ('User #' ~ reversal.created_by) }}</p>
+          <p class="small text-muted mb-0">Audit reference <code>{{ reversal.id }}</code>. The original write-off is retained.</p>
         </div>
       {% endif %}
     </div>
   </div>
 
-  <!-- Related Expense -->
-  {% if expense %}
+  {% if expenses %}
     <div class="detail-card">
-      <h5><i class="bi bi-receipt"></i> Linked Expense Record</h5>
-      
-      <div class="detail-row">
-        <div class="detail-item">
-          <label>Expense Reference</label>
-          <p><code>{{ expense.reference_no }}</code></p>
-        </div>
-        <div class="detail-item">
-          <label>Expense Date</label>
-          <p>{{ expense.expense_date | format_datetime }}</p>
-        </div>
-        <div class="detail-item">
-          <label>Amount</label>
-          <p style="color: #dc3545;">₹ {{ "%.2f"|format(expense.amount) }}</p>
-        </div>
-      </div>
-
-      <div class="detail-item">
-        <label>Category</label>
-        <p><span class="badge bg-info">Uncollectible Receivables</span></p>
-      </div>
-
-      {% if expense.notes %}
-        <div class="detail-row mt-3">
+      <h5><i class="bi bi-receipt"></i> Historical Noncash Expense</h5>
+      <p class="text-muted">These bookkeeping entries are retained for audit and excluded from operating expense totals when the finance ledger is enabled.</p>
+      {% for expense in expenses %}
+        <div class="detail-row">
           <div class="detail-item">
-            <label>Expense Notes</label>
-            <p style="font-size: 0.95rem; white-space: pre-wrap; background: #f8f9fa; padding: 1rem; border-radius: 6px;">
-              {{ expense.notes }}
-            </p>
+            <label>Expense Reference</label>
+            <p><code>{{ expense.reference_no }}</code></p>
+          </div>
+          <div class="detail-item">
+            <label>Expense Date</label>
+            <p>{{ expense.expense_date | format_datetime }}</p>
+          </div>
+          <div class="detail-item">
+            <label>Recorded Amount</label>
+            <p>₹ {{ "%.2f"|format(expense.amount) }}</p>
           </div>
         </div>
-      {% endif %}
+      {% endfor %}
     </div>
+  {% endif %}
+
+  {% if can_reverse and not reversal %}
+    <section class="detail-card" id="reverse-writeoff" aria-labelledby="reverse-writeoff-title">
+      <h5 id="reverse-writeoff-title">Reverse write-off</h5>
+      <p>Reverse <strong>{{ write_off.reference_no or ('#' ~ write_off.id) }}</strong> on invoice
+        <strong>{{ write_off.invoice_no }}</strong> for the full amount of
+        <strong>₹{{ "%.2f"|format(write_off.amount_written_off) }}</strong>.
+        The original write-off is retained for audit, and the amount is restored to the invoice balance.</p>
+      <form method="post" action="{{ url_for('baddebt.delete', writeoff_id=write_off.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="row g-3 mb-3">
+          <div class="col-sm-4">
+            <label for="reversal-date" class="form-label">Effective date</label>
+            <input class="form-control" type="date" id="reversal-date" name="effective_date"
+                   value="{{ today }}" min="{{ (write_off.writeoff_date|string)[:10] }}"
+                   max="{{ today }}" required>
+          </div>
+          <div class="col-sm-8">
+            <label for="reversal-reason" class="form-label">Reason for reversal</label>
+            <textarea class="form-control" id="reversal-reason" name="reason" rows="2" required></textarea>
+          </div>
+        </div>
+        <button class="btn btn-outline-danger" type="submit">Confirm full reversal</button>
+      </form>
+    </section>
   {% endif %}
 
   <!-- Action Buttons -->
@@ -374,9 +390,6 @@
         <a href="{{ url_for('baddebt.dashboard') }}" class="btn btn-outline-secondary btn-lg w-100">
           <i class="bi bi-arrow-left"></i> Back to Dashboard
         </a>
-      </div>
-      <div class="col-6">
-        <a class="btn btn-sm btn-outline-danger" href="/accuracy/">Reverse with reason</a>
       </div>
     </div>
   </div>

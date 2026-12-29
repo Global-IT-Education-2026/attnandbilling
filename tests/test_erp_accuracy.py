@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import uuid
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -214,6 +215,7 @@ def test_ui_reports_and_api_isolation(connection,monkeypatch):
     app.jinja_loader=ChoiceLoader([DictLoader({'base.html':'{% block content %}{% endblock %}'}),FileSystemLoader('templates')])
     app.jinja_env.globals['csrf_token']=lambda:'test'
     app.register_blueprint(routes.accuracy_bp,url_prefix='/accuracy')
+    app.add_url_rule('/baddebt/', endpoint='baddebt.dashboard', view_func=lambda: '')
     app.add_url_rule('/login',endpoint='core.login',view_func=lambda:'login')
     app.add_url_rule('/dashboard',endpoint='core.dashboard',view_func=lambda:'dashboard')
     client=app.test_client()
@@ -572,3 +574,154 @@ def test_all_tables_export_cannot_include_global_or_foreign_accuracy_data(releas
         conn.close()
 
 
+
+@pytest.fixture
+def reversal_web(release_connection, monkeypatch):
+    from flask import jsonify
+    from flask_wtf.csrf import CSRFProtect, generate_csrf
+    from modules.baddebt import routes as baddebt
+    from modules.billing import routes as billing
+
+    with closing(release_connection()) as conn:
+        ddl = [
+            "CREATE TABLE expense_categories (id INTEGER PRIMARY KEY, institute_id INTEGER, category_name VARCHAR(40))",
+            "CREATE TABLE institutes (id INTEGER PRIMARY KEY, name VARCHAR(40))",
+        ]
+        if hasattr(conn, '_conn'):
+            with conn._conn.cursor() as cursor:
+                for statement in ddl:
+                    cursor.execute(statement)
+        else:
+            for statement in ddl:
+                conn.execute(statement)
+        conn.execute("INSERT INTO expense_categories VALUES (1,7,'Test expenses')")
+        conn.execute("INSERT INTO institutes VALUES (7,'Test institute')")
+        writeoff(conn)
+        pay(conn, 1000, '2026-04-03', 1, 'test-reversal-payment')
+        conn.execute("""INSERT INTO expenses
+            (id,institute_id,expense_date,branch_id,category_id,title,amount,payment_mode,reference_no,created_by,created_at)
+            VALUES (1,7,'2026-04-02',1,1,'Bad Debt Write-off',2500,'cash','WO1',10,'2026-04-02'),
+                   (2,7,'2026-04-02',1,1,'Operating expense',125,'cash','WO1',10,'2026-04-02')""")
+        conn.commit()
+
+    app = Flask('writeoff-reversal-tests')
+    app.config.update(TESTING=True, SECRET_KEY='writeoff-test-fixture-only')
+    CSRFProtect(app)
+    app.jinja_loader = ChoiceLoader([
+        DictLoader({'base.html': '{% block title %}{% endblock %}{% block content %}{% endblock %}'}),
+        FileSystemLoader(str(Path(__file__).resolve().parents[1] / 'templates')),
+    ])
+    app.jinja_env.filters['format_datetime'] = str
+    app.jinja_env.globals['company'] = {'company_short_name': 'Test institute'}
+    for module in (baddebt, billing, routes):
+        monkeypatch.setattr(module, 'get_conn', release_connection)
+        monkeypatch.setattr(module, 'get_current_institute_id', lambda **_: 7)
+    monkeypatch.setattr(billing, 'render_template', lambda name, **values: jsonify(
+        total=values['total_expense'], rows=[row['id'] for row in values['expenses']]))
+    app.register_blueprint(baddebt.baddebt_bp, url_prefix='/baddebt')
+    app.register_blueprint(billing.billing_bp, url_prefix='/billing')
+    app.register_blueprint(routes.accuracy_bp, url_prefix='/accuracy')
+    app.add_url_rule('/token', view_func=generate_csrf)
+    app.add_url_rule('/login', endpoint='core.login', view_func=lambda: '')
+    app.add_url_rule('/dashboard', endpoint='core.dashboard', view_func=lambda: '')
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state.update(user_id=10, institute_id=7, role='admin')
+    form = dict(csrf_token=client.get('/token').text, reason='Erroneous write-off',
+                effective_date='2026-04-04')
+    return client, release_connection, form
+
+
+def test_writeoff_reversal_form_ledger_audit_and_expenses(reversal_web):
+    from services.data_exports import load_table_export
+
+    client, connect, form = reversal_web
+    page = client.get('/baddebt/view/1')
+    assert page.status_code == 200
+    assert 'action="/baddebt/delete/1"' in page.text
+    assert 'name="csrf_token"' in page.text and 'Confirm full reversal' in page.text
+    assert 'WO1' in page.text and 'INV1' in page.text and '2500.00' in page.text
+    assert '6500.00' in page.text and '/accuracy/' not in page.text
+    assert '/baddebt/view/1#reverse-writeoff' in client.get('/baddebt/').text
+    assert client.get('/billing/expenses').json == {'total': 125.0, 'rows': [2]}
+    with closing(connect()) as conn:
+        before_writeoff = dict(conn.execute('SELECT * FROM bad_debt_writeoffs WHERE id=1').fetchone())
+        before_expenses = [dict(row) for row in conn.execute('SELECT * FROM expenses ORDER BY id').fetchall()]
+
+    response = client.post('/baddebt/delete/1', data={**form, 'amount': '1', 'invoice_id': '8'})
+    assert response.status_code == 302 and response.location.endswith('/baddebt/view/1')
+    client.post('/baddebt/delete/1', data=form)
+    client.post('/baddebt/delete/1', data={**form, 'reason': 'Different reason', 'request_key': 'second'})
+    with closing(connect()) as conn:
+        t = ledger.totals(conn, 7, 1)
+        assert (t['cash'], t['written_off'], t['outstanding']) == (100000, 0, 900000)
+        assert t['invoice']['status'] == 'partially_paid'
+        assert [(int(row['amount_paid']), row['status']) for row in conn.execute(
+            'SELECT amount_paid,status FROM installment_plans ORDER BY installment_no').fetchall()] == [
+                (1000, 'partially_paid'), (0, 'pending')]
+        assert dict(conn.execute('SELECT * FROM bad_debt_writeoffs WHERE id=1').fetchone()) == before_writeoff
+        assert [dict(row) for row in conn.execute('SELECT * FROM expenses ORDER BY id').fetchall()] == before_expenses
+        event, = conn.execute('SELECT * FROM finance_adjustments').fetchall()
+        assert (event['amount_paise'], event['writeoff_delta'], event['cash_delta'], event['created_by']) == (
+            250000, -250000, 0, 10)
+        assert event['request_key'] == 'writeoff-reversal-1'
+        assert conn.execute('SELECT reason FROM accuracy_audit WHERE entity_id=?', (event['id'],)).fetchone()['reason'] == form['reason']
+        assert [row['id'] for row in load_table_export(conn, 'expenses', 7)['data']] == [2]
+        assert conn.execute('SELECT SUM(e.amount) AS total FROM expenses e WHERE e.institute_id=7 AND ' +
+                            ledger.noncash_expense_sql()).fetchone()['total'] == 125
+        posted = build(conn, 7, 'writeoffs-posted', '2026-04-01', '2026-04-30', '2026-04-30')
+        assert posted['totals']['written_off_paise'] == 0
+        assert {row['kind']: row['written_off_paise'] for row in posted['rows']} == {
+            'writeoff': 250000, 'writeoff_reversal': -250000,
+        }
+    assert client.get('/billing/expenses').json == {'total': 125.0, 'rows': [2]}
+    page = client.get('/baddebt/view/1').text
+    assert 'Reversed' in page and '2026-04-04' in page and form['reason'] in page
+    assert event['id'] in page and 'Historical Noncash Expense' in page and '9000.00' in page
+    assert 'action="/baddebt/delete/1"' not in page
+    dashboard = client.get('/baddebt/').text
+    assert 'Reversed' in dashboard and '2500.00' in dashboard and form['reason'] in dashboard
+    assert '#reverse-writeoff' not in dashboard
+
+
+@pytest.mark.parametrize('invalid', [
+    'reason', 'date', 'csrf', 'tenant', 'foreign-writeoff', 'non-admin', 'stale-role', 'inactive', 'accuracy',
+])
+def test_writeoff_reversal_rejects_unsafe_requests(reversal_web, invalid):
+    client, connect, form = reversal_web
+    expected = 302
+    path = '/baddebt/delete/1'
+    if invalid in {'reason', 'date'}:
+        form['reason' if invalid == 'reason' else 'effective_date'] = ' '
+    elif invalid == 'csrf':
+        form.pop('csrf_token')
+        expected = 400
+    elif invalid in {'non-admin', 'stale-role'}:
+        with client.session_transaction() as state:
+            state.update(user_id=11, role='staff' if invalid == 'non-admin' else 'admin')
+        expected = 302 if invalid == 'non-admin' else 403
+    elif invalid == 'tenant':
+        with client.session_transaction() as state:
+            state.update(institute_id=8, user_id=80)
+        expected = 403
+    elif invalid == 'foreign-writeoff':
+        with closing(connect()) as conn:
+            conn.execute("""INSERT INTO bad_debt_writeoffs
+                (id,institute_id,invoice_id,amount_written_off,reason,writeoff_date,created_at)
+                VALUES (8,8,8,100,'Test', '2026-04-02','2026-04-02')""")
+            conn.commit()
+        path = '/baddebt/delete/8'
+        expected = 404
+    else:
+        with closing(connect()) as conn:
+            conn.execute('UPDATE institute_memberships SET is_active=0 WHERE user_id=10 AND institute_id=7')
+            conn.commit()
+        expected = 403
+        if invalid == 'accuracy':
+            path = '/accuracy/action'
+            form.update(operation='adjustment', kind='writeoff_reversal', invoice_id=1,
+                        writeoff_id=1, amount=2500, request_key='test-accuracy-reversal')
+    assert client.post(path, data=form).status_code == expected
+    with closing(connect()) as conn:
+        assert conn.execute('SELECT COUNT(*) AS n FROM finance_adjustments').fetchone()['n'] == 0
+        assert ledger.totals(conn, 7, 1)['outstanding'] == 650000

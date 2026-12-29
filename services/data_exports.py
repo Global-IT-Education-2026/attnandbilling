@@ -162,6 +162,8 @@ def load_table_export(conn, table_name, institute_id):
     if table == 'expenses':
         joins += ''' LEFT JOIN branches b ON b.id=t.branch_id AND b.institute_id=t.institute_id
             LEFT JOIN expense_categories ec ON ec.id=t.category_id AND ec.institute_id=t.institute_id'''
+        if ledger.available(conn):
+            where += ' AND ' + ledger.noncash_expense_sql('t')
     if table in ('invoices', 'receipts', 'expenses'):
         if table != 'expenses':
             if 'created_by' in available:

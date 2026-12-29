@@ -11,6 +11,7 @@ from db import get_conn
 from modules.core.utils import login_required, admin_required
 from services.tenant_context import get_current_institute_id
 from services import admissions, collections, finance_ledger as ledger
+from services.billing_scope import require_actor
 from services.accuracy_reports import build, KINDS
 from services.recovery_preview import preview
 
@@ -41,7 +42,6 @@ def workspace():
         branches={r['id']:r['branch_name'] for r in data['branches']}
         for a in data['course_admissions']:
             a['display_label']=f"{students[a['student_id']]} / {courses[a['course_id']]} / {branches.get(a['origin_branch_id'],'Unresolved')} / {a['id'][:8]}"
-        data['writeoffs']=[dict(r) for r in conn.execute('SELECT * FROM bad_debt_writeoffs WHERE institute_id=?',(inst,)).fetchall()]
         data['invoices']=[dict(r) for r in conn.execute('SELECT id,student_id,invoice_no,total_amount,status FROM invoices WHERE institute_id=? ORDER BY id DESC',(inst,)).fetchall()]
         data['items']=[dict(r) for r in conn.execute('SELECT ii.id,ii.invoice_id,ii.description FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE i.institute_id=? ORDER BY ii.id DESC',(inst,)).fetchall()]
         data['audit']=[dict(r) for r in conn.execute('SELECT * FROM accuracy_audit WHERE institute_id=? ORDER BY recorded_at DESC LIMIT 100',(inst,)).fetchall()]
@@ -87,6 +87,11 @@ def action():
         elif operation=='return_advance':
             result=collections.return_advance(conn,inst,who,d['payment_id'],d['amount'],day,reason,d['request_key'])
         elif operation=='adjustment':
+            if d.get('kind') == 'writeoff_reversal':
+                if require_actor(conn, inst)['role'] != 'admin':
+                    abort(403)
+                if not d.get('effective_date'):
+                    raise ValueError('An effective date is required.')
             result=ledger.adjust(conn,inst,who,int(d['invoice_id']),d['kind'],d['amount'],day,reason,
                 receipt_id=int(d['receipt_id']) if d.get('receipt_id') else None,writeoff_id=int(d['writeoff_id']) if d.get('writeoff_id') else None,
                 reverse_of=d.get('reverse_of') or None,request_key=d['request_key'])

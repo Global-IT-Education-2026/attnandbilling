@@ -8062,31 +8062,26 @@ def expenses():
     cur = conn.cursor()
 
     current_inst = get_current_institute_id(default=1)
+    expense_filter = ledger.noncash_expense_sql() if ledger.available(conn) else '1=1'
 
-    cur.execute("""
+    cur.execute(f"""
         SELECT
-            expenses.*,
+            e.*,
             branches.branch_name,
             expense_categories.category_name,
             users.full_name AS created_by_name
-        FROM expenses
+        FROM expenses e
         JOIN branches
-            ON expenses.branch_id = branches.id
+            ON e.branch_id = branches.id AND e.institute_id = branches.institute_id
         JOIN expense_categories
-            ON expenses.category_id = expense_categories.id
+            ON e.category_id = expense_categories.id AND e.institute_id = expense_categories.institute_id
         LEFT JOIN users
-            ON expenses.created_by = users.id
-        WHERE expenses.institute_id = ?
-        ORDER BY expenses.expense_date DESC, expenses.id DESC
+            ON e.created_by = users.id AND e.institute_id = users.institute_id
+        WHERE e.institute_id = ? AND {expense_filter}
+        ORDER BY e.expense_date DESC, e.id DESC
     """, (current_inst,))
     expenses = cur.fetchall()
-
-    cur.execute("""
-        SELECT IFNULL(SUM(amount), 0) AS total_expense
-        FROM expenses
-        WHERE institute_id = ?
-    """, (current_inst,))
-    total_expense = float(cur.fetchone()["total_expense"] or 0)
+    total_expense = sum(ledger.paise(row['amount']) for row in expenses) / 100
 
     conn.close()
 
