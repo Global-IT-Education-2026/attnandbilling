@@ -25,7 +25,7 @@ python -m ops.repair_invoice_7_installments \
   --manifest-sha256 7c7200c162ebbb2972db7cd9df034250fc468f63765846b88dbe3a5907da88c8
 ```
 
-Use the full Cloud SQL connection name `project:region:instance`. Obtain the UUID independently for each target. A restored clone has its own UUID. Dry run starts a read-only transaction with a five-second statement limit. Expect `ready` with scheduled paise `[2200000, 600000, 600000]` and projected collectible paise `[0, 100000, 600000]`, or `already_repaired` after a verified repair. Any refusal calls for a fresh PM review of the drift.
+Use the full Cloud SQL connection name `project:region:instance`. The connector defaults to `--ip-type private`. Use `--ip-type public` for a public-only target in each mode. Obtain the UUID independently for each target. A restored clone has its own UUID. Dry run starts a read-only transaction with a five-second statement limit. Expect `ready` with scheduled paise `[2200000, 600000, 600000]` and projected collectible paise `[0, 100000, 600000]`, or `already_repaired` after a verified repair. Any refusal calls for a fresh PM review of the drift.
 
 ## Apply and guarded inverse
 

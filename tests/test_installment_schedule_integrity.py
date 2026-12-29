@@ -3,7 +3,9 @@ import io
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
+from google.cloud.sql import connector as cloud_sql
 from jinja2 import ChoiceLoader, DictLoader, FileSystemLoader
 import pytest
 
@@ -13,6 +15,48 @@ from modules.reports import routes as reports
 from ops import repair_invoice_7_installments as repair
 from test_billing_reconciliation import web
 from test_erp_accuracy import connection, mysql_server, release_connection
+
+
+@pytest.fixture
+def repair_cli_args():
+    return [
+        '--instance', 'test-project:test-region:test-instance', '--database', 'test_db',
+        '--server-uuid', '00000000-0000-4000-8000-000000000001', '--user', 'test_reader',
+        '--manifest-sha256', repair.MANIFEST_DIGEST,
+    ]
+
+
+@pytest.mark.parametrize(('ip_args', 'expected'), [
+    ([], cloud_sql.IPTypes.PRIVATE),
+    (['--ip-type', 'private'], cloud_sql.IPTypes.PRIVATE),
+    (['--ip-type', 'public'], cloud_sql.IPTypes.PUBLIC),
+])
+def test_repair_cli_passes_ip_type_to_connector(monkeypatch, repair_cli_args, ip_args, expected):
+    connector_factory = MagicMock()
+    connector = connector_factory.return_value.__enter__.return_value
+    transact = Mock(return_value={'state': 'ready'})
+    monkeypatch.setattr(cloud_sql, 'Connector', connector_factory)
+    monkeypatch.setattr(repair, 'transact', transact)
+    monkeypatch.setenv('INSTALLMENT_REPAIR_MYSQL_PASSWORD', 'synthetic-test-only')
+
+    repair.main(repair_cli_args + ip_args)
+
+    connector_factory.assert_called_once_with(ip_type=expected, refresh_strategy='LAZY', timeout=15)
+    connector.connect.assert_called_once()
+    assert transact.call_args.args[1] == 'dry-run'
+    connector.connect.return_value.close.assert_called_once_with()
+
+
+def test_repair_cli_rejects_invalid_ip_type(monkeypatch, capsys, repair_cli_args):
+    connector_factory = Mock()
+    monkeypatch.setattr(cloud_sql, 'Connector', connector_factory)
+
+    with pytest.raises(SystemExit) as error:
+        repair.main(repair_cli_args + ['--ip-type', 'invalid'])
+
+    assert error.value.code == 2
+    assert 'invalid choice' in capsys.readouterr().err
+    connector_factory.assert_not_called()
 
 
 def test_invoice_view_formats_null_installment_remarks(web):
