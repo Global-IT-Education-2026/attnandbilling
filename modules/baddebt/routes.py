@@ -1,13 +1,18 @@
 from services import finance_ledger as ledger
-from flask import Blueprint, render_template, request, session, redirect, url_for, flash, jsonify
+from contextlib import closing
+import sqlite3
+import pymysql
+from flask import Blueprint, abort, render_template, request, session, redirect, url_for, flash, jsonify
 from datetime import datetime
 from db import get_conn, log_activity
 from config import Config
 from modules.core.utils import login_required, admin_required
 from services.tenant_context import get_current_institute_id
 from services.document_numbers import allocate_document_number, derive_writeoff_prefix
+from services.staff_feature_access import staff_feature_access
 
 baddebt_bp = Blueprint("baddebt", __name__)
+writeoff_admin = staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
 
 
 def _begin_write_transaction(cur):
@@ -122,14 +127,29 @@ def _sync_invoice_installments(cur, invoice_id, institute_id, now):
 
 
 
+def _writeoff_reversals(conn, institute_id, writeoff_id=None):
+    scope = ' AND a.writeoff_id=?' if writeoff_id is not None else ''
+    params = (institute_id,) if writeoff_id is None else (institute_id, writeoff_id)
+    return {row['writeoff_id']: dict(row) for row in conn.execute(f'''
+        SELECT a.id, a.writeoff_id, a.amount_paise, a.effective_date, a.recorded_at,
+               a.reason, a.created_by, u.full_name AS actor_name
+        FROM finance_adjustments a
+        JOIN bad_debt_writeoffs w ON w.id=a.writeoff_id AND w.institute_id=a.institute_id
+                                 AND w.invoice_id=a.invoice_id
+        LEFT JOIN users u ON u.id=a.created_by AND u.institute_id=a.institute_id
+        WHERE a.institute_id=? AND a.kind='writeoff_reversal'{scope}
+    ''', params).fetchall()}
+
+
 @baddebt_bp.route("/")
 @login_required
 @admin_required
+@writeoff_admin
 def dashboard():
     """Display all bad debt write-offs"""
     conn = get_conn()
     cur = conn.cursor()
-    current_inst = get_current_institute_id(default=1)
+    current_inst = get_current_institute_id()
 
     # Get all write-offs with related invoice and student details
     cur.execute("""
@@ -154,26 +174,19 @@ def dashboard():
         FROM bad_debt_writeoffs bw
         JOIN invoices i ON bw.invoice_id = i.id
         JOIN students s ON i.student_id = s.id
-        LEFT JOIN users u ON bw.authorized_by = u.id
+        LEFT JOIN users u ON bw.authorized_by = u.id AND u.institute_id = bw.institute_id
         WHERE bw.institute_id = ?
           AND i.institute_id = ?
           AND s.institute_id = ?
         ORDER BY bw.writeoff_date DESC
     """, (current_inst, current_inst, current_inst))
-    write_offs = cur.fetchall()
-
-    # Calculate totals
-    if ledger.available(conn):
-        net_rows=[]
-        for row in write_offs:
-            row=dict(row)
-            reversed_amount=conn.execute('SELECT COALESCE(SUM(-writeoff_delta),0)/100.0 amount FROM finance_adjustments WHERE institute_id=? AND writeoff_id=?',(current_inst,row['id'])).fetchone()['amount']
-            row['original_written_off']=row['amount_written_off']
-            row['amount_written_off']=float(row['amount_written_off'])-float(reversed_amount)
-            row['reversed']=bool(reversed_amount)
-            net_rows.append(row)
-        write_offs=net_rows
-    total_written_off = sum(float(row["amount_written_off"] or 0) for row in write_offs)
+    write_offs = [dict(row) for row in cur.fetchall()]
+    can_reverse = ledger.available(conn)
+    reversals = _writeoff_reversals(conn, current_inst) if can_reverse else {}
+    for row in write_offs:
+        row['reversal'] = reversals.get(row['id'])
+    active = [row for row in write_offs if not row['reversal']]
+    total_written_off = sum(ledger.paise(row['amount_written_off']) for row in active) / 100
     count = len(write_offs)
 
     conn.close()
@@ -182,7 +195,9 @@ def dashboard():
         "baddebt/dashboard.html",
         write_offs=write_offs,
         total_written_off=total_written_off,
-        count=count
+        count=count,
+        active_count=len(active),
+        can_reverse=can_reverse,
     )
 
 
@@ -440,11 +455,12 @@ def create():
 @baddebt_bp.route("/view/<int:writeoff_id>")
 @login_required
 @admin_required
+@writeoff_admin
 def view(writeoff_id):
     """View details of a bad debt write-off"""
     conn = get_conn()
     cur = conn.cursor()
-    current_inst = get_current_institute_id(default=1)
+    current_inst = get_current_institute_id()
 
     cur.execute("""
         SELECT
@@ -472,8 +488,8 @@ def view(writeoff_id):
         FROM bad_debt_writeoffs bw
         JOIN invoices i ON bw.invoice_id = i.id
         JOIN students s ON i.student_id = s.id
-        LEFT JOIN users u ON bw.authorized_by = u.id
-        LEFT JOIN branches b ON i.branch_id = b.id
+        LEFT JOIN users u ON bw.authorized_by = u.id AND u.institute_id = bw.institute_id
+        LEFT JOIN branches b ON i.branch_id = b.id AND b.institute_id = bw.institute_id
         WHERE bw.id = ?
           AND bw.institute_id = ?
           AND i.institute_id = ?
@@ -486,25 +502,30 @@ def view(writeoff_id):
         conn.close()
         return redirect(url_for("baddebt.dashboard"))
 
-    # Get related expense record
-    cur.execute("""
+    # Show only the exact historical noncash entry associated with this write-off.
+    cur.execute(f"""
         SELECT
-            id,
-            expense_date,
-            amount,
-            reference_no,
-            notes
-        FROM expenses
-        WHERE reference_no = ? AND institute_id = ?
-    """, (write_off["reference_no"], current_inst))
-    expense = cur.fetchone()
+            e.expense_date, e.amount, e.reference_no, e.notes
+        FROM expenses e
+        JOIN bad_debt_writeoffs w ON {ledger.writeoff_expense_match_sql()}
+        WHERE w.id = ? AND w.institute_id = ?
+        ORDER BY e.id
+    """, (writeoff_id, current_inst))
+    expenses = cur.fetchall()
+    can_reverse = ledger.available(conn)
+    reversal = _writeoff_reversals(conn, current_inst, writeoff_id).get(writeoff_id) if can_reverse else None
+    balance = ledger.totals(conn, current_inst, write_off['invoice_id']) if can_reverse else None
 
     conn.close()
 
     return render_template(
         "baddebt/view.html",
         write_off=write_off,
-        expense=expense
+        expenses=expenses,
+        can_reverse=can_reverse,
+        reversal=reversal,
+        balance=balance,
+        today=ledger.now()[:10],
     )
 
 
@@ -559,27 +580,36 @@ def get_invoice_details(invoice_id):
 @baddebt_bp.route("/delete/<int:writeoff_id>", methods=["POST"])
 @login_required
 @admin_required
+@writeoff_admin
 def delete(writeoff_id):
-    """Delete a bad debt write-off"""
-    conn = get_conn()
-    cur = conn.cursor()
-    current_inst = get_current_institute_id(default=1)
-    if ledger.available(conn):
+    """Record a full reversal and retain the original write-off."""
+    current_inst = get_current_institute_id()
+    detail_url = url_for('baddebt.view', writeoff_id=writeoff_id)
+    with closing(get_conn()) as conn:
+        if not ledger.available(conn):
+            flash('Apply the accuracy migration before reversing write-offs.', 'warning')
+            return redirect(detail_url)
         try:
             ledger.begin(conn)
-            row = conn.execute('SELECT * FROM bad_debt_writeoffs WHERE id=? AND institute_id=?', (writeoff_id,current_inst)).fetchone()
+            row = conn.execute('''SELECT w.invoice_id, w.amount_written_off FROM bad_debt_writeoffs w
+                JOIN invoices i ON i.id=w.invoice_id AND i.institute_id=w.institute_id
+                JOIN students s ON s.id=i.student_id AND s.institute_id=i.institute_id
+                WHERE w.id=? AND w.institute_id=?''', (writeoff_id, current_inst)).fetchone()
             if not row:
-                raise ValueError('Write-off not found')
-            ledger.adjust(conn,current_inst,session['user_id'],row['invoice_id'],'writeoff_reversal',row['amount_written_off'],
-                request.form.get('effective_date') or ledger.now()[:10], request.form.get('reason','').strip(),
-                writeoff_id=writeoff_id,request_key=request.form.get('request_key') or f'writeoff-reversal-{writeoff_id}')
+                abort(404)
+            day = request.form.get('effective_date', '').strip()
+            if not day:
+                raise ValueError('An effective date is required.')
+            ledger.adjust(conn, current_inst, session['user_id'], row['invoice_id'],
+                          'writeoff_reversal', row['amount_written_off'], day,
+                          request.form.get('reason', '').strip(), writeoff_id=writeoff_id,
+                          request_key=f'writeoff-reversal-{writeoff_id}')
             conn.commit()
-            flash('Write-off reversed; original record retained.', 'success')
+            flash('Write-off reversed. The original record is retained for audit.', 'success')
         except ValueError as exc:
-            conn.rollback(); flash(str(exc),'danger')
-        finally:
-            conn.close()
-        return redirect(url_for('baddebt.dashboard'))
-    conn.close()
-    flash('Apply the accuracy migration before reversing write-offs. Original records have been retained.','warning')
-    return redirect(url_for('baddebt.dashboard'))
+            conn.rollback()
+            flash(str(exc), 'danger')
+        except (sqlite3.IntegrityError, pymysql.IntegrityError):
+            conn.rollback()
+            flash('Reversal could not be saved. Review the recorded adjustments.', 'warning')
+    return redirect(detail_url)

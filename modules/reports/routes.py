@@ -81,7 +81,10 @@ def dashboard():
     
     for table_name, display_name in tables:
         try:
-            if table_name in ("branches", "expenses", "invoices", "leads", "receipts", "students", "activity_logs", "expense_categories", "courses"):
+            if table_name == "expenses":
+                expense_filter = ledger.noncash_expense_sql() if ledger.available(conn) else '1=1'
+                cur.execute(f"SELECT COUNT(*) AS count FROM expenses e WHERE e.institute_id = ? AND {expense_filter}", (current_inst,))
+            elif table_name in ("branches", "invoices", "leads", "receipts", "students", "activity_logs", "expense_categories", "courses"):
                 cur.execute(f"SELECT COUNT(*) as count FROM {table_name} WHERE institute_id = ?", (current_inst,))
             elif table_name == "invoice_items":
                 cur.execute("SELECT COUNT(*) as count FROM invoice_items ii JOIN invoices inv ON inv.id = ii.invoice_id WHERE inv.institute_id = ?", (current_inst,))

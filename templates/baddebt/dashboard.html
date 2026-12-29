@@ -382,15 +382,15 @@
     </div>
 
     <div class="stat-box warn">
-      <h5>Total Amount Written Off</h5>
+      <h5>Net Amount Written Off</h5>
       <div class="value">₹ {{ "%.2f"|format(total_written_off) }}</div>
     </div>
 
     <div class="stat-box">
-      <h5>Average per Write-off</h5>
+      <h5>Average per Active Write-off</h5>
       <div class="value">
-        {% if count > 0 %}
-          ₹ {{ "%.2f"|format(total_written_off / count) }}
+        {% if active_count > 0 %}
+          ₹ {{ "%.2f"|format(total_written_off / active_count) }}
         {% else %}
           ₹ 0.00
         {% endif %}
@@ -413,7 +413,7 @@
               <th>Student Name</th>
               <th>Student Code</th>
               <th>Reason</th>
-              <th>Amount Written Off</th>
+              <th>Original Amount</th>
               <th>Paid Amount</th>
               <th>Write-off Date</th>
               <th>Status</th>
@@ -436,8 +436,9 @@
                     </div>
                     <div class="writeoff-mobile-status">
                       <span class="writeoff-mobile-amount">₹ {{ "%.2f"|format(writeoff.amount_written_off) }}</span>
-                      {% if writeoff.reversed %}<span class="badge bg-secondary">Reversed (original retained)</span>
-                  {% elif writeoff.invoice_status == 'write_off' %}
+                      {% if writeoff.reversal %}
+                        <span class="badge bg-secondary">Reversed</span>
+                      {% elif writeoff.invoice_status == 'write_off' %}
                         <span class="badge bg-danger">Write-off</span>
                       {% elif writeoff.invoice_status == 'partially_written_off' %}
                         <span class="badge bg-warning text-dark">Partial</span>
@@ -451,6 +452,9 @@
                 <td data-label="Code"><code>{{ writeoff.student_code }}</code></td>
                 <td data-label="Reason">
                   <span class="badge-reason">{{ writeoff.reason }}</span>
+                  {% if writeoff.reversal %}
+                    <div class="small text-muted mt-1">Reversed {{ writeoff.reversal.effective_date | format_datetime }} · {{ writeoff.reversal.reason }}</div>
+                  {% endif %}
                 </td>
                 <td data-label="Written Off" class="writeoff-mobile-hide">
                   <strong class="text-danger">₹ {{ "%.2f"|format(writeoff.amount_written_off) }}</strong>
@@ -458,7 +462,8 @@
                 <td data-label="Paid">₹ {{ "%.2f"|format(writeoff.paid_amount) }}</td>
                 <td data-label="Date">{{ writeoff.writeoff_date | format_datetime }}</td>
                 <td data-label="Status" class="writeoff-mobile-hide">
-                  {% if writeoff.reversed %}<span class="badge bg-secondary">Reversed (original retained)</span>
+                  {% if writeoff.reversal %}
+                    <span class="badge bg-secondary">Reversed</span>
                   {% elif writeoff.invoice_status == 'write_off' %}
                     <span class="badge bg-danger">Write-off</span>
                   {% elif writeoff.invoice_status == 'partially_written_off' %}
@@ -472,7 +477,9 @@
                     <a href="{{ url_for('baddebt.view', writeoff_id=writeoff.id) }}" class="btn btn-sm btn-outline-primary">
                       View
                     </a>
-                    <a class="btn btn-sm btn-outline-danger" href="/accuracy/">Reverse with reason</a>
+                    {% if can_reverse and not writeoff.reversal %}
+                      <a class="btn btn-sm btn-outline-danger" href="{{ url_for('baddebt.view', writeoff_id=writeoff.id) }}#reverse-writeoff">Reverse write-off</a>
+                    {% endif %}
                   </div>
                 </td>
               </tr>

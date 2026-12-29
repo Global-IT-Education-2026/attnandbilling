@@ -225,7 +225,8 @@ def adjust(conn,institute_id,actor_id,invoice_id,kind,amount,day,reason,*,receip
             raise ValueError('Select the complete write-off to reverse.')
         if day<str(w['writeoff_date'])[:10]:
             raise ValueError('Reversal cannot predate its write-off.')
-        if conn.execute('SELECT 1 FROM finance_adjustments WHERE institute_id=? AND writeoff_id=?',(institute_id,writeoff_id)).fetchone():
+        if conn.execute('SELECT 1 FROM finance_adjustments WHERE institute_id=? AND writeoff_id=?'+suffix,
+                        (institute_id,writeoff_id)).fetchone():
             raise ValueError('This write-off already has a reversal.')
         waiver=-amount
     elif kind in {'refund','receipt_reversal'}:
@@ -266,13 +267,16 @@ def adjust(conn,institute_id,actor_id,invoice_id,kind,amount,day,reason,*,receip
     return ident
 
 
+def writeoff_expense_match_sql(expense='e', writeoff='w'):
+    """Recognize an exact legacy bookkeeping entry by owner, reference and amount."""
+    return f"""{writeoff}.institute_id={expense}.institute_id AND {writeoff}.reference_no={expense}.reference_no
+        AND COALESCE({writeoff}.reference_no,'')<>'' AND {writeoff}.amount_written_off={expense}.amount
+        AND {expense}.title LIKE 'Bad Debt Write-off%'"""
+
+
 def noncash_expense_sql(alias='e'):
-    # Include old linked write-off expenses in the exclusion without changing
-    # their stored values. The recovery preview identifies these separately.
-    return f'''NOT EXISTS (SELECT 1 FROM bad_debt_writeoffs w WHERE
-        w.institute_id={alias}.institute_id AND w.reference_no={alias}.reference_no
-        AND COALESCE(w.reference_no,'')<>'' AND w.amount_written_off={alias}.amount
-        AND {alias}.title LIKE 'Bad Debt Write-off%')'''
+    # The original write-off still identifies the noncash entry after reversal.
+    return f'NOT EXISTS (SELECT 1 FROM bad_debt_writeoffs w WHERE {writeoff_expense_match_sql(alias)})'
 
 
 def correct_installment(conn,institute_id,actor_id,ident,due_date,amount_due,remarks,reason,effective_date):

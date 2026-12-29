@@ -65,10 +65,10 @@
 {{ start('adjustment') }}<h3>Post a financial correction</h3>
 <p>Original invoices and receipts remain intact. A refund requires a credit from a fee reduction or cancellation. A receipt reversal corrects an erroneous receipt and can reopen fees.</p>
 {{ choose('invoice_id','Invoice',data.invoices,'invoice_no') }}
-<label>Type<select class="form-select" name="kind"><option value="fee_reduction">Fee reduction</option><option value="cancellation">Cancel remaining invoice charge</option><option value="writeoff_reversal">Reverse complete write-off</option><option value="refund">Refund credit</option><option value="receipt_reversal">Reverse erroneous receipt</option><option value="adjustment_reversal">Reverse fee reduction or cancellation</option></select></label>
+<label>Type<select class="form-select" name="kind"><option value="fee_reduction">Fee reduction</option><option value="cancellation">Cancel remaining invoice charge</option><option value="refund">Refund credit</option><option value="receipt_reversal">Reverse erroneous receipt</option><option value="adjustment_reversal">Reverse fee reduction or cancellation</option></select></label>
 <label>Amount (INR)<input class="form-control" type="number" name="amount" step="0.01" min="0.01" required></label>
 {{ choose('receipt_id','Receipt (refund or receipt reversal)',data.receipts,'receipt_no',true) }}
-{{ choose('writeoff_id','Write-off to reverse',data.writeoffs,'reference_no',true) }}
+<p class="small text-muted mb-2">To reverse a write-off, open its record from <a href="{{ url_for('baddebt.dashboard') }}">Write-offs</a>.</p>
 {{ choose('reverse_of','Fee adjustment/cancellation to reverse',data.finance_adjustments,'id',true) }}{{ reason() }}
 {{ payout() }}<button class="btn btn-primary mt-2">Post correction</button></form>
 {{ start('correct_admission') }}<h3>Correct admission origin</h3>
