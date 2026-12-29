@@ -201,7 +201,7 @@ def invoice_status(totals):
     return 'partially_paid' if totals['cash'] else 'unpaid'
 
 
-def sync_installments(conn, institute_id, invoice_id):
+def sync_installments(conn, institute_id, invoice_id, *, sync_invoice_status=True):
     t = totals(conn,institute_id,invoice_id)
     rows = conn.execute('SELECT * FROM installment_plans WHERE invoice_id=? ORDER BY installment_no,id',(invoice_id,)).fetchall()
     # Coverage includes fee reductions and write-offs but is never a cash receipt.
@@ -219,7 +219,7 @@ def sync_installments(conn, institute_id, invoice_id):
             remarks = 'Fully paid' if status == 'paid' and cash_applied == due and due > 0 else None
         conn.execute('''UPDATE installment_plans SET amount_paid=?,status=?,remarks=?,updated_at=? WHERE id=?''',
                      (covered/100,status,remarks,now(),row['id']))
-    if t['invoice']['status'] != 'cancelled':
+    if sync_invoice_status and t['invoice']['status'] != 'cancelled':
         conn.execute('UPDATE invoices SET status=?,updated_at=? WHERE id=? AND institute_id=?',
                      (invoice_status(t),now(),invoice_id,institute_id))
     return t

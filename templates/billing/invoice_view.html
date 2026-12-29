@@ -523,7 +523,7 @@
       <td>₹ {{ "%.2f"|format(ins.amount_paid or 0) }}</td>
       <td>₹ {{ "%.2f"|format(ins.balance_due if ins.balance_due is defined else [0,ins.amount_due-ins.amount_paid]|max) }}</td>
       <td>{{ ins.status }}</td>
-      <td>{{ ins.remarks }}</td>
+      <td>{{ ins.remarks or '-' }}</td>
       {% if session.get("role") == "admin" %}
       <td class="no-print">
         <a href="javascript:void(0)" onclick="openEditModal({{ ins.id }}, '{{ ins.installment_no }}', '{{ ins.due_date }}', {{ ins.amount_due }}, {{ ins.amount_paid }}, '{{ ins.remarks or '' }}')">Edit</a>
