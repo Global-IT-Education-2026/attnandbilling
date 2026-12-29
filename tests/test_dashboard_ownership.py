@@ -3,6 +3,8 @@ import importlib.util
 import sqlite3
 import re
 import uuid
+from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -121,3 +123,43 @@ def test_dashboard_rejects_cross_tenant_and_unknown_financial_owners(tmp_path, n
         for table in FINANCE_TABLES - {'installment_plans'}:
             assert conn.execute(f'SELECT institute_id FROM {table} WHERE id=200').fetchone()['institute_id'] is None
         conn.close()
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'mysql'])
+def test_dashboard_includes_dues_after_full_writeoff_reversal(tmp_path, backend, request, monkeypatch):
+    module = fixture_module('test_dashboard_tenant_isolation')
+    path = str(tmp_path / 'reopened-dashboard.db')
+    module.seed(path, accuracy=True)
+    with closing(module.connect(path)) as conn:
+        conn.execute("UPDATE invoices SET status='write_off' WHERE id=7")
+        conn.execute('UPDATE bad_debt_writeoffs SET amount_written_off=900 WHERE id=7')
+        conn.commit()
+    if backend == 'mysql':
+        from config import Config
+        options = request.getfixturevalue('mysql_server')
+        database = mysql_copy(path, options)
+        monkeypatch.setattr(Config, 'DB_TYPE', 'mysql')
+        monkeypatch.setattr(module, 'connect', lambda _: MySQLConnectionWrapper(
+            pymysql.connect(**options, database=database, cursorclass=pymysql.cursors.DictCursor)))
+    app = Flask(__name__)
+    app.secret_key = 'local-dashboard-reversal-test'
+    other_tenant = module.dashboard_for(app, 1, path)
+    before = module.dashboard_for(app, 7, path)
+    assert before['total_today_due'] == 0
+    assert before['total_bad_debt'] == 900
+
+    day = date.today().isoformat()
+    with closing(module.connect(path)) as conn:
+        conn.execute("""INSERT INTO finance_adjustments (
+            id,institute_id,invoice_id,kind,amount_paise,charge_delta,writeoff_delta,cash_delta,
+            effective_date,recorded_at,created_by,reason,writeoff_id,request_key)
+            VALUES ('test-reversal',7,7,'writeoff_reversal',90000,0,-90000,0,?,?,7,'Test correction',7,'test-reversal')
+        """, (day, day))
+        conn.execute("UPDATE invoices SET status='partially_paid' WHERE id=7")
+        conn.commit()
+    after = module.dashboard_for(app, 7, path)
+    assert after['total_today_due'] == 900
+    assert after['total_bad_debt'] == 0
+    rechecked = module.dashboard_for(app, 1, path)
+    assert rechecked['total_today_due'] == other_tenant['total_today_due']
+    assert rechecked['total_bad_debt'] == other_tenant['total_bad_debt']

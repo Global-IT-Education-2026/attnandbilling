@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from flask import abort, current_app, flash, redirect, render_template, request, send_file, session, url_for
 
 from db import get_conn, log_activity
+from services import finance_ledger as ledger
 from services.branch_exam_grading import BRANCH_ID, INSTITUTE_ID, get_marks, mcq_mark, parse_mark, requires_staff_grading, reviewed_program_marks, save_marks
 from services.ccba_marks_workbook import MAX_FILE_BYTES, PROGRAM_ID as CCBA_PROGRAM_ID, cohort_attempts, export_marks, load_marks
 from modules.core.utils import admin_required, lms_content_manager_required
@@ -420,25 +421,11 @@ def _final_exam_assignment_check(cur, student_id, program_id):
 
 
 def _final_exam_dues_check(cur, student_id):
-    balance = cur.execute(
-        """
-            SELECT COALESCE(SUM(
-                CASE
-                    WHEN i.total_amount 
-                         - COALESCE((SELECT SUM(r.amount_received) FROM receipts r WHERE r.invoice_id = i.id), 0)
-                         - COALESCE((SELECT SUM(w.amount_written_off) FROM bad_debt_writeoffs w WHERE w.invoice_id = i.id), 0) > 0
-                    THEN i.total_amount 
-                         - COALESCE((SELECT SUM(r.amount_received) FROM receipts r WHERE r.invoice_id = i.id), 0)
-                         - COALESCE((SELECT SUM(w.amount_written_off) FROM bad_debt_writeoffs w WHERE w.invoice_id = i.id), 0)
-                    ELSE 0
-                END
-            ), 0) AS balance
-            FROM invoices i
-            WHERE i.student_id = ?
-              AND COALESCE(i.status, '') NOT IN ('cancelled', 'write_off')
-        """,
-        (student_id,),
-    ).fetchone()["balance"] or 0
+    balance = cur.execute(f"""
+        SELECT COALESCE(SUM({ledger.outstanding_sql(cur.connection)}), 0) AS balance
+        FROM invoices i JOIN students s ON s.id = i.student_id AND s.institute_id = i.institute_id
+        WHERE i.student_id = ? AND COALESCE(i.status, '') <> 'cancelled'
+    """, (student_id,)).fetchone()["balance"] or 0
     balance = round(float(balance), 2)
     return {
         "balance": balance,

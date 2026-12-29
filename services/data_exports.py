@@ -175,14 +175,15 @@ def load_table_export(conn, table_name, institute_id):
         joins += ' LEFT JOIN institutes inst ON inst.id=t.institute_id'
         select.append('inst.name AS institute_name')
         output_columns.append('institute_name')
-    if table == 'invoices':
-        joins += ''' LEFT JOIN (SELECT invoice_id,institute_id,SUM(amount_written_off) AS total_written_off
-            FROM bad_debt_writeoffs WHERE institute_id=? GROUP BY invoice_id,institute_id) w
-            ON w.invoice_id=t.id AND w.institute_id=t.institute_id'''
-        params.insert(0, institute_id)
-        select.append('ROUND(COALESCE(w.total_written_off,0),2) AS total_written_off')
-        output_columns.append('total_written_off')
     has_ledger = table in ('invoices', 'receipts') and ledger.available(conn)
+    if table == 'invoices':
+        output_columns.append('total_written_off')
+        if not has_ledger:
+            joins += ''' LEFT JOIN (SELECT invoice_id,institute_id,SUM(amount_written_off) AS total_written_off
+                FROM bad_debt_writeoffs WHERE institute_id=? GROUP BY invoice_id,institute_id) w
+                ON w.invoice_id=t.id AND w.institute_id=t.institute_id'''
+            params.insert(0, institute_id)
+            select.append('ROUND(COALESCE(w.total_written_off,0),2) AS total_written_off')
     if table == 'receipts' and has_ledger:
         joins += ''' LEFT JOIN receipt_details d ON d.receipt_id=t.id AND d.institute_id=t.institute_id
             LEFT JOIN collection_payments p ON p.id=d.payment_id AND p.institute_id=t.institute_id'''
@@ -200,7 +201,8 @@ def load_table_export(conn, table_name, institute_id):
         for row in rows:
             totals = ledger.totals(conn, institute_id, row['id'])
             row.update(outstanding_amount=totals['outstanding']/100, credit_amount=totals['credit']/100,
-                       net_receipts=totals['cash']/100, net_writeoffs=totals['written_off']/100)
+                       net_receipts=totals['cash']/100, net_writeoffs=totals['written_off']/100,
+                       total_written_off=totals['written_off']/100)
     return {'columns':output_columns, 'data':rows}
 
 

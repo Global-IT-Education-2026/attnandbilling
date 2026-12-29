@@ -725,3 +725,106 @@ def test_writeoff_reversal_rejects_unsafe_requests(reversal_web, invalid):
     with closing(connect()) as conn:
         assert conn.execute('SELECT COUNT(*) AS n FROM finance_adjustments').fetchone()['n'] == 0
         assert ledger.totals(conn, 7, 1)['outstanding'] == 650000
+
+
+@pytest.mark.parametrize(('offset', 'bucket'), [(-1, 'past_dues'), (0, 'todays_dues'), (2, 'upcoming_dues')])
+def test_full_writeoff_reversal_restores_collectible_dues(reversal_web, monkeypatch, offset, bucket):
+    from datetime import date, datetime, timedelta
+
+    from flask import session
+    from modules.billing import auto_reminders, routes as billing
+    from modules.exams import routes as exams
+    from modules.notifications import service as notifications
+    from modules.students import routes as students
+    from services.data_exports import load_table_export
+
+    today = date(2026, 4, 5)
+
+    class TestClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 4, 5, tzinfo=tz)
+
+    monkeypatch.setattr(billing, 'datetime', TestClock)
+    client, connect, form = reversal_web
+    with closing(connect()) as conn:
+        ddl = (
+            'ALTER TABLE students ADD COLUMN photo_filename VARCHAR(100)',
+            'CREATE TABLE leave_requests (student_id INTEGER,status VARCHAR(20),from_date VARCHAR(20),to_date VARCHAR(20))',
+            'CREATE TABLE reminder_logs (installment_id INTEGER,institute_id INTEGER,sent_at VARCHAR(40))',
+            'CREATE TABLE student_uploaded_documents (student_id INTEGER,category VARCHAR(40))',
+            'CREATE TABLE student_profile_update_requests (student_id INTEGER,status VARCHAR(20))',
+        )
+        cursor = conn._conn.cursor() if hasattr(conn, '_conn') else conn.cursor()
+        try:
+            for statement in ddl:
+                cursor.execute(statement)
+        finally:
+            cursor.close()
+        conn.execute('UPDATE invoices SET subtotal=22000, discount_amount=0, total_amount=22000 WHERE id=1')
+        conn.execute("UPDATE invoices SET status='cancelled' WHERE id=2")
+        conn.execute('UPDATE receipts SET amount_received=10000 WHERE invoice_id=1')
+        conn.execute('UPDATE bad_debt_writeoffs SET amount_written_off=12000 WHERE id=1')
+        due = (today + timedelta(days=offset)).isoformat()
+        conn.execute("UPDATE installment_plans SET due_date=?,amount_due=22000 WHERE id=1", (due,))
+        conn.execute("UPDATE installment_plans SET due_date=? WHERE id=2", (today.isoformat(),))
+        conn.execute("""INSERT INTO installment_plans (id,invoice_id,installment_no,due_date,amount_due,created_at)
+                     VALUES (3,1,3,?,6000,'2026-04-01')""", (today.isoformat(),))
+        ledger.sync_installments(conn, 7, 1)
+        manual_note = '  Written off pending review  '
+        third_note = manual_note if offset == 2 else 'Written off 12000.00'
+        notes = ('Fully paid', 'Written off', third_note)
+        for ident, note in enumerate(notes, 1):
+            conn.execute('UPDATE installment_plans SET remarks=? WHERE id=?', (note, ident))
+        conn.commit()
+
+    captured = {}
+
+    def capture(template, **values):
+        captured[template] = values
+        return 'ok'
+
+    monkeypatch.setattr(billing, 'render_template', capture)
+    monkeypatch.setattr(students, 'get_conn', connect)
+    monkeypatch.setattr(students, 'get_current_institute_id', lambda **_: 7)
+    monkeypatch.setattr(students, 'get_company_profile', lambda: {})
+    monkeypatch.setattr(students, 'calculate_profile_score', lambda *_: 100)
+    monkeypatch.setattr(students, 'render_template', capture)
+    monkeypatch.setattr(notifications, 'student_fee_access_status', lambda *_: {'locked': False})
+
+    def assert_collections(expected):
+        assert client.get('/billing/receivables').status_code == 200
+        report = captured['billing/receivables.html']
+        for key in ('past_dues', 'todays_dues', 'upcoming_dues'):
+            rows = report[key]
+            assert [float(row['balance_due']) for row in rows] == (
+                [expected] if expected and key == bucket else [])
+        assert report['total_three_month_expected'] == expected
+        assert client.get('/billing/').status_code == 200
+        menu = captured['billing/menu.html']
+        assert menu['total_past_due'] + menu['total_today_due'] == (expected if offset <= 0 else 0)
+        assert float(menu['bad_debt_stats']['total_written_off']) == (0 if expected else 12000)
+        with closing(connect()) as conn:
+            due_rows = auto_reminders._load_due_installments(conn.cursor(), today)
+            assert [(row['installment_id'], float(row['balance_due'])) for row in due_rows] == (
+                [(1, expected)] if expected else [])
+            assert exams._final_exam_dues_check(conn.cursor(), 1) == {'balance': expected, 'passed': not expected}
+            exported = next(row for row in load_table_export(conn, 'invoices', 7)['data'] if row['id'] == 1)
+            assert exported['outstanding_amount'] == expected
+            assert exported['total_written_off'] == exported['net_writeoffs'] == (0 if expected else 12000)
+        with client.application.test_request_context('/profile'):
+            session.update(student_id=1, institute_id=7, student_session_mode='mobile_app')
+            assert students.profile() == 'ok'
+        saved = next(row for row in captured['students/profile.html']['invoices'] if row['invoice_no'] == 'INV1')
+        assert float(saved['balance_amount']) == expected
+
+    assert_collections(0)
+    assert client.post('/baddebt/delete/1', data=form).status_code == 302
+    assert_collections(12000)
+    with closing(connect()) as conn:
+        rows = conn.execute('SELECT amount_due,amount_paid,status,remarks FROM installment_plans ORDER BY id').fetchall()
+        assert [(int(row['amount_due']), int(row['amount_paid']), row['status'], row['remarks']) for row in rows] == [
+            (22000, 10000, 'partially_paid', None),
+            (6000, 0, 'pending', None),
+            (6000, 0, 'pending', manual_note if offset == 2 else None),
+        ]

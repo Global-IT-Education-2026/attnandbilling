@@ -6,6 +6,7 @@ dated events; never subtract invoice discounts a second time.
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
+import re
 import uuid
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -136,6 +137,17 @@ def balance_sql(alias='i', *, adjustments=True):
     return base+')'
 
 
+def net_writeoff_amount_sql(conn, alias='w'):
+    """Net amount of an original write-off row, including its exact reversal."""
+    original = f'{alias}.amount_written_off'
+    if not available(conn):
+        return original
+    return f'''({original} + COALESCE((SELECT SUM(a.writeoff_delta)/100.0
+        FROM finance_adjustments a WHERE a.institute_id={alias}.institute_id
+        AND a.invoice_id={alias}.invoice_id AND a.writeoff_id={alias}.id
+        AND a.kind='writeoff_reversal'),0))'''
+
+
 def collectible_sql(conn, alias='i'):
     return balance_sql(alias,adjustments=available(conn))+' > 0.005'
 
@@ -164,22 +176,52 @@ def installment_balance_sql(conn, invoice='i', installment='ip'):
     return f'(CASE WHEN {end}<={start} THEN 0 ELSE {end}-{start} END)'
 
 
+_SYSTEM_INSTALLMENT_REMARK = re.compile(
+    r'Fully paid|Written off(?: [0-9]+\.[0-9]{2})?'
+    r'|Partial payment of [0-9]+(?:\.[0-9]+)?'
+    r'|Receipt payment [0-9]+\.[0-9]{2}; written off [0-9]+\.[0-9]{2}'
+)
+
+
+def is_system_installment_remark(remark):
+    return bool(remark and _SYSTEM_INSTALLMENT_REMARK.fullmatch(remark))
+
+
+def preserve_installment_note(remark, generated):
+    return generated if not remark or is_system_installment_remark(remark) else remark
+
+
+def invoice_status(totals):
+    if totals['invoice']['status'] == 'cancelled':
+        return 'cancelled'
+    if not totals['outstanding']:
+        return 'write_off' if totals['written_off'] else 'paid'
+    if totals['written_off']:
+        return 'partially_written_off'
+    return 'partially_paid' if totals['cash'] else 'unpaid'
+
+
 def sync_installments(conn, institute_id, invoice_id):
     t = totals(conn,institute_id,invoice_id)
     rows = conn.execute('SELECT * FROM installment_plans WHERE invoice_id=? ORDER BY installment_no,id',(invoice_id,)).fetchall()
     # Coverage includes fee reductions and write-offs but is never a cash receipt.
     remaining = max(0,t['billed']-t['outstanding'])
+    cash_remaining = max(0, min(t['cash'], t['billed']))
     for row in rows:
-        due = paise(row['amount_due']); covered=min(due,remaining);remaining-=covered
-        status='paid' if covered>=due else 'partially_paid' if covered else 'pending'
-        conn.execute('UPDATE installment_plans SET amount_paid=?,status=?,updated_at=? WHERE id=?',
-                     (covered/100,status,now(),row['id']))
-    status=t['invoice']['status']
-    if status != 'cancelled':
-        status=('write_off' if t['written_off'] else 'paid') if not t['outstanding'] else (
-            'partially_written_off' if t['written_off'] else 'partially_paid' if t['cash'] else 'unpaid')
+        due = paise(row['amount_due'])
+        covered = min(due, remaining)
+        remaining -= covered
+        cash_applied = min(due, cash_remaining)
+        cash_remaining -= cash_applied
+        status = 'paid' if covered >= due else 'partially_paid' if covered else 'pending'
+        remarks = row['remarks']
+        if is_system_installment_remark(remarks):
+            remarks = 'Fully paid' if status == 'paid' and cash_applied == due and due > 0 else None
+        conn.execute('''UPDATE installment_plans SET amount_paid=?,status=?,remarks=?,updated_at=? WHERE id=?''',
+                     (covered/100,status,remarks,now(),row['id']))
+    if t['invoice']['status'] != 'cancelled':
         conn.execute('UPDATE invoices SET status=?,updated_at=? WHERE id=? AND institute_id=?',
-                     (status,now(),invoice_id,institute_id))
+                     (invoice_status(t),now(),invoice_id,institute_id))
     return t
 
 
