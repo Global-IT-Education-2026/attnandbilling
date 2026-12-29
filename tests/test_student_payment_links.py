@@ -1,8 +1,12 @@
 import re
 import uuid
+from contextlib import closing
 from datetime import date
+from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
+import pymysql
 import pytest
 from flask import session
 from itsdangerous import TimestampSigner
@@ -10,6 +14,8 @@ from itsdangerous import TimestampSigner
 from modules.billing import auto_reminders, routes
 from services import payment_links as links
 from config import Config
+from db import MySQLConnectionWrapper
+from mysql_fixture import mysql_server  # noqa: F401 - pytest fixture
 from test_cashfree_payments import sandbox, create, details, execute, read
 
 
@@ -232,12 +238,14 @@ def test_manual_reminder_adds_payment_link_to_sent_and_logged_message(linked, mo
     conn.commit();conn.close()
     messages = []
     monkeypatch.setattr(routes, 'send_sms', lambda phone,message: messages.append(message) or {'success':True})
+    body = 'Please pay your installment. ' + '字' * 190
     with linked.app.test_request_context('/billing/reminder/send-sms', method='POST',
-            json={'installment_id':1,'reminder_type':'due_today','message_text':'Please pay your installment.'}):
+            json={'installment_id':1,'reminder_type':'due_today','message_text':body}):
         session.update(user_id=10,institute_id=1,role='staff')
         response = routes.reminder_send_sms()
     assert response.json['success']
-    assert '/billing/pay/' in messages[0]
+    assert len(body) < 255 < len(messages[0])
+    assert body in messages[0] and messages[0].endswith(linked.payment_url)
     assert read(linked, 'SELECT message_text FROM reminder_logs')[0]['message_text'] == messages[0]
 
 
@@ -261,6 +269,69 @@ def test_automatic_reminder_adds_same_link_without_request_context(linked, monke
     result = auto_reminders.send_automatic_fee_reminders()
     assert result['sent'] == 1 and '/billing/pay/' in messages[0]
     assert read(linked, 'SELECT message_text FROM reminder_logs')[0]['message_text'] == messages[0]
+
+
+def test_mysql_reminder_migration_preserves_long_message_and_full_link(mysql_server, linked, monkeypatch):
+    schema = "reminder_capacity_" + uuid.uuid4().hex
+    with closing(pymysql.connect(**mysql_server)) as admin, admin.cursor() as cur:
+        cur.execute(f"CREATE DATABASE `{schema}` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci")
+
+    def connect():
+        raw = pymysql.connect(**mysql_server, database=schema)
+        with raw.cursor() as cur:
+            cur.execute("SET SESSION sql_mode = 'STRICT_ALL_TABLES'")
+        return MySQLConnectionWrapper(raw)
+
+    try:
+        with closing(connect()) as conn, conn._conn.cursor() as cur:
+            cur.execute("""CREATE TABLE reminder_logs (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                student_id INT NOT NULL, invoice_id INT NOT NULL, installment_id INT NOT NULL,
+                phone_number VARCHAR(255), reminder_type VARCHAR(255) NOT NULL,
+                message_text VARCHAR(255) NOT NULL, status VARCHAR(255) NOT NULL,
+                sent_via VARCHAR(255) NOT NULL, followup_note VARCHAR(255),
+                sent_by INT, sent_at DATETIME DEFAULT CURRENT_TIMESTAMP, institute_id BIGINT NOT NULL,
+                KEY idx_reminder_logs_inst (institute_id)
+            ) ENGINE=InnoDB""")
+        run_date = date(2026, 12, 29)
+        row = dict(installment_id=1, invoice_id=101, invoice_no='TEST-101', institute_id=1,
+                   branch_id=3, student_id=100, student_name='[TEST]', student_phone='9999999999',
+                   balance_due=500, due_date_iso=run_date.isoformat())
+        company = {'company_name': '字' * 70, 'phone': '9999999999'}
+        send = Mock(return_value={'success': True})
+        monkeypatch.setattr(auto_reminders, 'get_conn', connect)
+        monkeypatch.setattr(auto_reminders, '_load_due_installments', lambda *_: [row])
+        monkeypatch.setattr(auto_reminders, 'get_company_profile', lambda _: company)
+        monkeypatch.setattr(auto_reminders, 'log_activity', Mock())
+        monkeypatch.setattr(auto_reminders, 'send_sms', send)
+        monkeypatch.setattr(links, 'build_link', lambda *_: linked.payment_url)
+        with linked.app.app_context():
+            body = auto_reminders._build_message(row, 'due_today', company)
+            expected = links.append_to_message(body, linked.payment_url)
+            assert len(body) <= 255 < len(expected)
+            with pytest.raises(pymysql.err.DataError) as error:
+                auto_reminders.send_automatic_fee_reminders(run_date)
+            assert error.value.args[0] == 1406
+            send.assert_not_called()
+
+            migration = Path(__file__).resolve().parents[1] / 'migrations/20261229_widen_reminder_log_message.sql'
+            ddl = '\n'.join(line for line in migration.read_text(encoding='utf-8').splitlines()
+                            if not line.startswith('--'))
+            with closing(connect()) as conn, conn._conn.cursor() as cur:
+                cur.execute(ddl)
+                cur.execute("SHOW FULL COLUMNS FROM reminder_logs LIKE 'message_text'")
+                column = cur.fetchone()
+                assert column[1:4] == ('text', 'utf8mb4_0900_ai_ci', 'NO')
+
+            assert auto_reminders.send_automatic_fee_reminders(run_date)['sent'] == 1
+            send.assert_called_once_with(auto_reminders.normalize_sms_phone(row['student_phone']), expected)
+            with closing(connect()) as conn, conn._conn.cursor() as cur:
+                cur.execute('SELECT message_text, status FROM reminder_logs')
+                assert cur.fetchall() == ((expected, 'sent'),)
+            assert expected.endswith(linked.payment_url)
+    finally:
+        with closing(pymysql.connect(**mysql_server)) as admin, admin.cursor() as cur:
+            cur.execute(f"DROP DATABASE `{schema}`")
 
 
 def test_live_student_page_and_sms_do_not_describe_payments_as_sandbox(linked):
