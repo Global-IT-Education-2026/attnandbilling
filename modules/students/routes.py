@@ -24,6 +24,7 @@ import os
 import uuid
 import mimetypes
 from io import BytesIO
+from services import finance_ledger as ledger
 from db import get_conn, get_company_profile
 from extensions import limiter, public_auth_limit
 from services.storage import get_storage_service, tenant_storage_path
@@ -1803,14 +1804,12 @@ def profile():
             ORDER BY i.invoice_date DESC
         """, (student_id, student_id)).fetchall()
 
-        # Invoices with paid amount summed from receipts
-        invoices = conn.execute("""
+        invoices = conn.execute(f"""
             SELECT i.invoice_no, i.invoice_date, i.total_amount, i.status,
-                   COALESCE((SELECT SUM(r.amount_received) FROM receipts r WHERE r.invoice_id = i.id), 0) AS paid_amount,
-                   i.total_amount 
-                   - COALESCE((SELECT SUM(r.amount_received) FROM receipts r WHERE r.invoice_id = i.id), 0)
-                   - COALESCE((SELECT SUM(w.amount_written_off) FROM bad_debt_writeoffs w WHERE w.invoice_id = i.id), 0) AS balance_amount
-            FROM invoices i
+                   COALESCE((SELECT SUM(r.amount_received) FROM receipts r
+                             WHERE r.invoice_id = i.id AND r.institute_id = i.institute_id), 0) AS paid_amount,
+                   {ledger.balance_sql(adjustments=ledger.available(conn))} AS balance_amount
+            FROM invoices i JOIN students s ON s.id = i.student_id AND s.institute_id = i.institute_id
             WHERE i.student_id = ?
             ORDER BY i.invoice_date DESC
         """, (student_id,)).fetchall()

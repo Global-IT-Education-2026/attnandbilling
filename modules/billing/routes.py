@@ -846,11 +846,11 @@ def menu():
 
     # Get bad debt statistics
     cur = conn.cursor()
-    cur.execute("""
-        SELECT 
-            COUNT(*) AS total_writeoffs,
-            IFNULL(SUM(amount_written_off), 0) AS total_written_off
-        FROM bad_debt_writeoffs WHERE institute_id = ?
+    net_writeoff = ledger.net_writeoff_amount_sql(conn)
+    cur.execute(f"""
+        SELECT COUNT(CASE WHEN {net_writeoff} > 0 THEN 1 END) AS total_writeoffs,
+               COALESCE(SUM({net_writeoff}), 0) AS total_written_off
+        FROM bad_debt_writeoffs w WHERE w.institute_id = ?
     """, (get_current_institute_id(default=1),))
     bad_debt_stats = cur.fetchone()
 
@@ -3815,11 +3815,11 @@ def student_profile(student_id):
             IFNULL(SUM(receipts.amount_received), 0) AS paid_amount
         FROM invoices
         LEFT JOIN receipts
-            ON receipts.invoice_id = invoices.id
-        WHERE invoices.student_id = ?
+            ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
+        WHERE invoices.student_id = ? AND invoices.institute_id = ?
         GROUP BY invoices.id
         ORDER BY invoices.id DESC
-    """, (student_id,))
+    """, (student_id, current_inst))
     invoices = cur.fetchall()
 
     cur.execute("""
@@ -3827,8 +3827,8 @@ def student_profile(student_id):
             COUNT(*) AS total_invoices,
             IFNULL(SUM(total_amount), 0) AS total_billed
         FROM invoices
-        WHERE student_id = ?
-    """, (student_id,))
+        WHERE student_id = ? AND institute_id = ?
+    """, (student_id, current_inst))
     invoice_summary = cur.fetchone()
 
     cur.execute("""
@@ -3836,9 +3836,9 @@ def student_profile(student_id):
             IFNULL(SUM(receipts.amount_received), 0) AS total_paid
         FROM receipts
         JOIN invoices
-            ON receipts.invoice_id = invoices.id
-        WHERE invoices.student_id = ?
-    """, (student_id,))
+            ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
+        WHERE invoices.student_id = ? AND invoices.institute_id = ?
+    """, (student_id, current_inst))
     payment_summary = cur.fetchone()
 
     # Fetch invoice items (courses enrolled)
@@ -3855,9 +3855,9 @@ def student_profile(student_id):
             invoices.invoice_date
         FROM invoice_items
         JOIN invoices ON invoice_items.invoice_id = invoices.id
-        WHERE invoices.student_id = ?
+        WHERE invoices.student_id = ? AND invoices.institute_id = ?
         ORDER BY invoices.invoice_date DESC, invoice_items.id
-    """, (student_id,))
+    """, (student_id, current_inst))
     invoice_items = cur.fetchall()
 
     # Fetch installment plans
@@ -3867,9 +3867,9 @@ def student_profile(student_id):
             invoices.invoice_no
         FROM installment_plans
         JOIN invoices ON installment_plans.invoice_id = invoices.id
-        WHERE invoices.student_id = ?
+        WHERE invoices.student_id = ? AND invoices.institute_id = ?
         ORDER BY installment_plans.due_date ASC
-    """, (student_id,))
+    """, (student_id, current_inst))
     installment_plans = cur.fetchall()
 
     installment_summary = {
@@ -3884,19 +3884,14 @@ def student_profile(student_id):
         else:
             installment_summary["pending"] += 1
 
-    cur.execute("""
-        SELECT COALESCE(SUM(bw.amount_written_off), 0) AS total_written_off
-        FROM bad_debt_writeoffs bw
-        JOIN invoices i ON bw.invoice_id = i.id
-        WHERE i.student_id = ?
-    """, (student_id,))
-    writeoff_summary = cur.fetchone()
-
     total_invoices = int(invoice_summary["total_invoices"] or 0)
     total_billed = float(invoice_summary["total_billed"] or 0)
     total_paid = float(payment_summary["total_paid"] or 0)
-    total_written_off_student = float(writeoff_summary["total_written_off"] or 0) if writeoff_summary else 0.0
-    total_balance = total_billed - total_paid - total_written_off_student
+    row = conn.execute(f"""
+        SELECT COALESCE(SUM({ledger.balance_sql(adjustments=ledger.available(conn))}), 0) AS balance
+        FROM invoices i WHERE i.student_id = ? AND i.institute_id = ?
+    """, (student_id, current_inst)).fetchone()
+    total_balance = float(row['balance'])
 
     # Fetch batches this student is enrolled in
     cur.execute("""
@@ -4956,60 +4951,20 @@ def invoice_view(invoice_id):
     """, (invoice_id, g.billing_institute_id))
     payments = cur.fetchall()
 
-    # Calculate totals
-    cur.execute("""
-        SELECT
-            IFNULL(SUM(amount_received), 0) AS total_paid
-        FROM receipts
-        WHERE invoice_id = ? AND institute_id = ?
-    """, (invoice_id, g.billing_institute_id))
-    paid_result = cur.fetchone()
-    total_paid = float(paid_result["total_paid"] or 0) if paid_result else 0.0
-
-    # Fetch write-off information if exists
-    cur.execute("""
-        SELECT
-            IFNULL(SUM(amount_written_off), 0) AS total_written_off
-        FROM bad_debt_writeoffs
-        WHERE invoice_id = ? AND institute_id = ?
-    """, (invoice_id, g.billing_institute_id))
-    writeoff_result = cur.fetchone()
-    total_written_off = float(writeoff_result["total_written_off"] or 0) if writeoff_result else 0.0
-
-    # Compute effective status based on actual financials (guards against stale DB status)
-    invoice_total = float(invoice["total_amount"] or 0)
-    covered = round(total_paid + total_written_off, 2)
-    if covered >= round(invoice_total, 2):
-        if total_written_off > 0 and total_paid == 0:
-            effective_status = "write_off"
-        elif total_written_off > 0:
-            effective_status = "write_off"
-        else:
-            effective_status = "paid"
-    elif total_written_off > 0:
-        effective_status = "partially_written_off"
-    elif invoice["status"] in ["write_off", "partially_written_off"]:
-        effective_status = invoice["status"]
-    else:
-        effective_status = invoice["status"]
-
-    # Balance is zero once fully covered by payments + write-offs
-    if covered >= round(invoice_total, 2) or effective_status in ["write_off", "partially_written_off"]:
-        balance_amount = max(0.0, invoice_total - total_paid - total_written_off)
-    else:
-        balance_amount = invoice_total - total_paid - total_written_off
-
-    credit_amount=max(0.0,-balance_amount)
+    accurate = ledger.totals(conn, g.billing_institute_id, invoice_id)
+    balance_amount = accurate['outstanding'] / 100
+    credit_amount = accurate['credit'] / 100
+    total_paid = accurate['cash'] / 100
+    total_written_off = accurate['written_off'] / 100
+    effective_status = ledger.invoice_status(accurate)
     if ledger.available(conn):
-        accurate=ledger.totals(conn,get_current_institute_id(default=1),invoice_id)
-        balance_amount=accurate['outstanding']/100
-        credit_amount=accurate['credit']/100
-        total_paid=accurate['cash']/100
-        total_written_off=accurate['written_off']/100
-        effective_status='cancelled' if invoice['status']=='cancelled' else 'paid' if not accurate['outstanding'] else 'partially_written_off' if accurate['written_off'] else 'partially_paid' if accurate['cash'] else 'unpaid'
-        balances=conn.execute('SELECT ip.id,'+ledger.installment_balance_sql(conn)+' balance_due FROM installment_plans ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.id=? AND i.institute_id=?',(invoice_id,get_current_institute_id(default=1))).fetchall()
-        due_by_id={r['id']:r['balance_due'] for r in balances}
-        installments=[dict(r,balance_due=due_by_id[r['id']]) for r in installments]
+        balances = conn.execute(f"""
+            SELECT ip.id, {ledger.installment_balance_sql(conn)} AS balance_due
+            FROM installment_plans ip JOIN invoices i ON i.id = ip.invoice_id
+            WHERE i.id = ? AND i.institute_id = ?
+        """, (invoice_id, g.billing_institute_id)).fetchall()
+        due_by_id = {row['id']: row['balance_due'] for row in balances}
+        installments = [dict(row, balance_due=due_by_id[row['id']]) for row in installments]
     student_payment_url = payment_links.build_link(conn, get_current_institute_id(default=1), invoice_id)
     conn.close()
 
@@ -6106,7 +6061,7 @@ def invoice_edit(invoice_id):
 
                 if total_received > 0:
                     cur.execute("""
-                        SELECT id, installment_no, amount_due
+                        SELECT id, installment_no, amount_due, remarks
                         FROM installment_plans
                         WHERE invoice_id = ?
                         ORDER BY installment_no ASC
@@ -6122,16 +6077,16 @@ def invoice_edit(invoice_id):
                         if remaining_payment <= 0:
                             cur.execute("""
                                 UPDATE installment_plans
-                                SET amount_paid = ?, status = 'pending', updated_at = ?
+                                SET amount_paid = ?, status = 'pending', remarks = ?, updated_at = ?
                                 WHERE id = ?
-                            """, (0, now, inst_id))
+                            """, (0, ledger.preserve_installment_note(installment["remarks"], None), now, inst_id))
 
                         elif remaining_payment >= inst_amount_due:
                             cur.execute("""
                                 UPDATE installment_plans
-                                SET amount_paid = ?, status = 'paid', remarks = 'Fully paid', updated_at = ?
+                                SET amount_paid = ?, status = 'paid', remarks = ?, updated_at = ?
                                 WHERE id = ?
-                            """, (inst_amount_due, now, inst_id))
+                            """, (inst_amount_due, ledger.preserve_installment_note(installment["remarks"], "Fully paid"), now, inst_id))
                             remaining_payment -= inst_amount_due
 
                         else:
@@ -6139,7 +6094,8 @@ def invoice_edit(invoice_id):
                                 UPDATE installment_plans
                                 SET amount_paid = ?, status = 'partially_paid', remarks = ?, updated_at = ?
                                 WHERE id = ?
-                            """, (remaining_payment, f"Partial payment of {remaining_payment}", now, inst_id))
+                            """, (remaining_payment, ledger.preserve_installment_note(installment["remarks"],
+                                      f"Partial payment of {remaining_payment}"), now, inst_id))
                             remaining_payment = 0
 
             # Provision program access based on updated courses in the invoice
@@ -6520,7 +6476,7 @@ def receipt_new():
 
             # Installment allocation logic (unchanged, ERP compatible)
             cur.execute("""
-                SELECT id, installment_no, amount_due
+                SELECT id, installment_no, amount_due, remarks
                 FROM installment_plans
                 WHERE invoice_id = ?
                 ORDER BY installment_no ASC
@@ -6537,17 +6493,17 @@ def receipt_new():
                 if remaining_payment <= 0:
                     cur.execute("""
                         UPDATE installment_plans
-                        SET amount_paid = 0, status = 'pending', updated_at = ?
+                        SET amount_paid = 0, status = 'pending', remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (now, inst_id))
+                    """, (ledger.preserve_installment_note(inst["remarks"], None), now, inst_id))
 
                 elif remaining_payment >= inst_due:
                     cur.execute("""
                         UPDATE installment_plans
                         SET amount_paid = ?, status = 'paid',
-                            remarks = 'Fully paid', updated_at = ?
+                            remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (inst_due, now, inst_id))
+                    """, (inst_due, ledger.preserve_installment_note(inst["remarks"], "Fully paid"), now, inst_id))
                     remaining_payment -= inst_due
 
                 else:
@@ -6556,7 +6512,8 @@ def receipt_new():
                         SET amount_paid = ?, status = 'partially_paid',
                             remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (remaining_payment, f"Partial payment of {remaining_payment}", now, inst_id))
+                    """, (remaining_payment, ledger.preserve_installment_note(inst["remarks"],
+                                      f"Partial payment of {remaining_payment}"), now, inst_id))
                     remaining_payment = 0
 
             conn.commit()
@@ -6642,34 +6599,18 @@ def receipt_new():
         flash("Invoice not found.", "danger")
         return redirect(url_for("billing.invoices"))
 
+    accuracy_ready = ledger.available(conn)
     # Prevent payments on cancelled or written-off invoices
-    if invoice["status"] in (["cancelled"] if ledger.available(conn) else ["cancelled", "write_off", "partially_written_off"]):
+    if invoice["status"] in (["cancelled"] if accuracy_ready else ["cancelled", "write_off", "partially_written_off"]):
         conn.close()
         flash("Cannot record payments for cancelled or written-off invoices.", "danger")
         return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
-    cur.execute("""
-        SELECT IFNULL(SUM(amount_received), 0) AS total_paid
-        FROM receipts
-        WHERE invoice_id = ?
-    """, (invoice_id,))
-    total_paid = float(cur.fetchone()["total_paid"] or 0)
-
-    # Subtract any write-offs from the displayed balance
-    cur.execute("""
-        SELECT COALESCE(SUM(amount_written_off), 0) AS total_written_off
-        FROM bad_debt_writeoffs WHERE invoice_id = ?
-    """, (invoice_id,))
-    written_off_result = cur.fetchone()
-    total_written_off_new = float(written_off_result["total_written_off"] or 0) if written_off_result else 0.0
-    balance_amount = max(0.0, round(float(invoice["total_amount"] or 0) - total_paid - total_written_off_new, 2))
+    t = ledger.totals(conn, current_inst, invoice_id)
+    total_paid = t['cash'] / 100
+    balance_amount = t['outstanding'] / 100
     student_payment_url = payment_links.build_link(conn, current_inst, invoice_id)
-
-    accuracy_ready = ledger.available(conn)
     collection_branches = load_booking_branches(conn, current_inst, g.billing_actor) if accuracy_ready else []
-    if accuracy_ready:
-        t = ledger.totals(conn,current_inst,invoice_id)
-        balance_amount = t['outstanding']/100
     conn.close()
 
     return render_template(
@@ -6678,7 +6619,7 @@ def receipt_new():
         accuracy_ready=accuracy_ready, collection_branches=collection_branches, request_key=uuid.uuid4().hex,
         total_paid=total_paid,
         balance_amount=balance_amount,
-        effective_status="partially_written_off" if total_written_off_new > 0 else invoice["status"],
+        effective_status=ledger.invoice_status(t) if accuracy_ready else invoice["status"],
         student_payment_url=student_payment_url,
         cashfree_available=(
             get_current_institute_id() == current_app.config.get("CASHFREE_INSTITUTE_ID", 1)
@@ -6827,7 +6768,7 @@ def receipt_edit(receipt_id):
 
             # Reallocate installment payments based on updated receipt total
             cur.execute("""
-                SELECT id, installment_no, amount_due
+                SELECT id, installment_no, amount_due, remarks
                 FROM installment_plans
                 WHERE invoice_id = ?
                 ORDER BY installment_no ASC
@@ -6843,16 +6784,16 @@ def receipt_edit(receipt_id):
                 if remaining_payment <= 0:
                     cur.execute("""
                         UPDATE installment_plans
-                        SET amount_paid = 0, status = 'pending', updated_at = ?
+                        SET amount_paid = 0, status = 'pending', remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (now, inst_id))
+                    """, (ledger.preserve_installment_note(inst["remarks"], None), now, inst_id))
                 elif remaining_payment >= inst_due:
                     cur.execute("""
                         UPDATE installment_plans
                         SET amount_paid = ?, status = 'paid',
-                            remarks = 'Fully paid', updated_at = ?
+                            remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (inst_due, now, inst_id))
+                    """, (inst_due, ledger.preserve_installment_note(inst["remarks"], "Fully paid"), now, inst_id))
                     remaining_payment -= inst_due
                 else:
                     cur.execute("""
@@ -6860,7 +6801,8 @@ def receipt_edit(receipt_id):
                         SET amount_paid = ?, status = 'partially_paid',
                             remarks = ?, updated_at = ?
                         WHERE id = ?
-                    """, (remaining_payment, f"Partial payment of {remaining_payment}", now, inst_id))
+                    """, (remaining_payment, ledger.preserve_installment_note(inst["remarks"],
+                                      f"Partial payment of {remaining_payment}"), now, inst_id))
                     remaining_payment = 0
 
             conn.commit()
@@ -7428,10 +7370,6 @@ def receivables():
           AND parse_date(ip.due_date) < ?
           AND i.status <> 'cancelled'
           AND {ledger.collectible_sql(conn)}
-          AND (
-            (SELECT COALESCE(SUM(r.amount_received), 0) FROM receipts r WHERE r.invoice_id = i.id)
-            + (SELECT COALESCE(SUM(bw.amount_written_off), 0) FROM bad_debt_writeoffs bw WHERE bw.invoice_id = i.id)
-          ) < i.total_amount
     """
     past_dues_params = [current_inst, current_inst, today]
 
@@ -7488,10 +7426,6 @@ def receivables():
           AND parse_date(ip.due_date) = ?
           AND i.status <> 'cancelled'
           AND {ledger.collectible_sql(conn)}
-          AND (
-            (SELECT COALESCE(SUM(r.amount_received), 0) FROM receipts r WHERE r.invoice_id = i.id)
-            + (SELECT COALESCE(SUM(bw.amount_written_off), 0) FROM bad_debt_writeoffs bw WHERE bw.invoice_id = i.id)
-          ) < i.total_amount
     """
     todays_dues_params = [current_inst, current_inst, today]
 
@@ -7548,10 +7482,6 @@ def receivables():
           AND parse_date(ip.due_date) > ?
           AND i.status <> 'cancelled'
           AND {ledger.collectible_sql(conn)}
-          AND (
-            (SELECT COALESCE(SUM(r.amount_received), 0) FROM receipts r WHERE r.invoice_id = i.id)
-            + (SELECT COALESCE(SUM(bw.amount_written_off), 0) FROM bad_debt_writeoffs bw WHERE bw.invoice_id = i.id)
-          ) < i.total_amount
     """
     upcoming_dues_params = [current_inst, current_inst, today]
 
@@ -7605,7 +7535,7 @@ def receivables():
     monthly_expected_query = f"""
         SELECT
             substr(parse_date(ip.due_date), 1, 7) AS month_key,
-            SUM{ledger.installment_balance_sql(conn)} AS total_due,
+            SUM({ledger.installment_balance_sql(conn)}) AS total_due,
             COUNT(*) AS item_count
         FROM installment_plans ip
         JOIN invoices i
@@ -7618,10 +7548,6 @@ def receivables():
           AND parse_date(ip.due_date) < ?
           AND i.status <> 'cancelled'
           AND {ledger.collectible_sql(conn)}
-          AND (
-            (SELECT COALESCE(SUM(r.amount_received), 0) FROM receipts r WHERE r.invoice_id = i.id)
-            + (SELECT COALESCE(SUM(bw.amount_written_off), 0) FROM bad_debt_writeoffs bw WHERE bw.invoice_id = i.id)
-          ) < i.total_amount
     """
     monthly_expected_params = [
         current_inst,

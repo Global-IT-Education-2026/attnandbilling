@@ -315,7 +315,7 @@ def dashboard():
     # ── Due in next 7 days ──────────────────────────────────────
     cur.execute(f"""
         SELECT
-            COALESCE(SUM{ledger.installment_balance_sql(conn)}, 0) AS total,
+            COALESCE(SUM({ledger.installment_balance_sql(conn)}), 0) AS total,
             COUNT(*) AS cnt
         FROM installment_plans ip
         JOIN invoices i ON ip.invoice_id = i.id
@@ -330,9 +330,10 @@ def dashboard():
     total_next7_due = float(row["total"] or 0)
     count_next7_due = row["cnt"]
 
+    net_writeoff = ledger.net_writeoff_amount_sql(conn)
     # ── Bad debt total ──────────────────────────────────────────
     cur.execute(
-        """SELECT COALESCE(SUM(w.amount_written_off), 0) AS total
+        f"""SELECT COALESCE(SUM({net_writeoff}), 0) AS total
            FROM bad_debt_writeoffs w
            JOIN invoices i ON w.invoice_id = i.id AND w.institute_id = i.institute_id
            JOIN students s ON i.student_id = s.id AND i.institute_id = s.institute_id

@@ -101,15 +101,10 @@ def _load_due_installments(cur, run_date):
         JOIN students s
             ON i.student_id = s.id AND s.institute_id = i.institute_id
         WHERE {ledger.installment_balance_sql(cur.connection)} > 0.005
-          AND {ledger.installment_balance_sql(cur.connection)} > 0
           AND parse_date(ip.due_date) >= ?
           AND parse_date(ip.due_date) <= ?
           AND i.status <> 'cancelled'
           AND {ledger.collectible_sql(cur.connection)}
-          AND (
-            (SELECT COALESCE(SUM(r.amount_received), 0) FROM receipts r WHERE r.invoice_id = i.id)
-            + (SELECT COALESCE(SUM(bw.amount_written_off), 0) FROM bad_debt_writeoffs bw WHERE bw.invoice_id = i.id)
-          ) < i.total_amount
         ORDER BY parse_date(ip.due_date) ASC, s.full_name ASC
     """, (start_date, end_date))
     return cur.fetchall()

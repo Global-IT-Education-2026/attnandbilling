@@ -73,7 +73,7 @@ def _sync_invoice_installments(cur, invoice_id, institute_id, now):
     receipt_total = float(invoice["receipt_total"] or 0)
     writeoff_total = float(invoice["writeoff_total"] or 0)
     cur.execute("""
-        SELECT ip.id, ip.amount_due
+        SELECT ip.id, ip.amount_due, ip.remarks
         FROM installment_plans ip
         JOIN invoices i ON i.id = ip.invoice_id
         WHERE ip.invoice_id = ? AND i.institute_id = ?
@@ -123,7 +123,8 @@ def _sync_invoice_installments(cur, invoice_id, institute_id, now):
                   WHERE i.id = installment_plans.invoice_id
                     AND i.institute_id = ?
               )
-        """, (covered, status, remarks, now, installment["id"], institute_id))
+        """, (covered, status, ledger.preserve_installment_note(installment["remarks"], remarks),
+               now, installment["id"], institute_id))
 
 
 
