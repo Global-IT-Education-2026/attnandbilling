@@ -6606,9 +6606,21 @@ def receipt_new():
         flash("Cannot record payments for cancelled or written-off invoices.", "danger")
         return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
-    t = ledger.totals(conn, current_inst, invoice_id)
-    total_paid = t['cash'] / 100
-    balance_amount = t['outstanding'] / 100
+    if accuracy_ready:
+        totals = ledger.totals(conn, current_inst, invoice_id)
+        total_paid = totals['cash'] / 100
+        balance_amount = totals['outstanding'] / 100
+        effective_status = ledger.invoice_status(totals)
+    else:
+        legacy = conn.execute(f"""
+            SELECT {ledger.balance_sql(adjustments=False)} AS balance,
+                   COALESCE((SELECT SUM(r.amount_received) FROM receipts r
+                             WHERE r.invoice_id = i.id AND r.institute_id = i.institute_id), 0) AS paid
+            FROM invoices i WHERE i.id = ? AND i.institute_id = ?
+        """, (invoice_id, current_inst)).fetchone()
+        total_paid = float(legacy['paid'])
+        balance_amount = max(0.0, round(float(legacy['balance']), 2))
+        effective_status = invoice['status']
     student_payment_url = payment_links.build_link(conn, current_inst, invoice_id)
     collection_branches = load_booking_branches(conn, current_inst, g.billing_actor) if accuracy_ready else []
     conn.close()
@@ -6619,7 +6631,7 @@ def receipt_new():
         accuracy_ready=accuracy_ready, collection_branches=collection_branches, request_key=uuid.uuid4().hex,
         total_paid=total_paid,
         balance_amount=balance_amount,
-        effective_status=ledger.invoice_status(t) if accuracy_ready else invoice["status"],
+        effective_status=effective_status,
         student_payment_url=student_payment_url,
         cashfree_available=(
             get_current_institute_id() == current_app.config.get("CASHFREE_INSTITUTE_ID", 1)
