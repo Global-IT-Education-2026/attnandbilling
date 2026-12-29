@@ -5138,7 +5138,7 @@ def installment_edit(installment_id):
 
         # Get current installment details
         cur.execute("""
-            SELECT ip.id, ip.invoice_id, ip.amount_paid
+            SELECT ip.id, ip.invoice_id
             FROM installment_plans ip
             JOIN invoices i ON ip.invoice_id = i.id
             JOIN students s ON i.student_id = s.id
@@ -5151,7 +5151,16 @@ def installment_edit(installment_id):
             return redirect(url_for("billing.invoices"))
 
         invoice_id = installment["invoice_id"]
-        amount_paid = float(installment["amount_paid"] or 0)
+        ledger.begin(conn)
+        invoice = ledger.lock_invoice(conn, g.billing_institute_id, invoice_id)
+        schedule = cur.execute(
+            "SELECT id, amount_due, amount_paid FROM installment_plans WHERE invoice_id = ?",
+            (invoice_id,),
+        ).fetchall()
+        current = next((row for row in schedule if row["id"] == installment_id), None)
+        if current is None:
+            raise ValueError("Installment no longer exists on this invoice.")
+        amount_paid = ledger.paise(current["amount_paid"])
 
         # Get form data
         due_date = request.form.get("due_date", "").strip()
@@ -5164,13 +5173,19 @@ def installment_edit(installment_id):
             return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
         try:
-            amount_due = float(amount_due_raw or 0)
+            amount_due = ledger.paise(amount_due_raw)
         except ValueError:
             flash("Amount due must be a valid number.", "danger")
             return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
         if amount_due < amount_paid:
-            flash(f"Amount due cannot be less than amount paid (₹{amount_paid:.2f}).", "danger")
+            flash(f"Amount due cannot be less than amount paid (₹{amount_paid / 100:.2f}).", "danger")
+            return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
+
+        scheduled = amount_due + sum(ledger.paise(row["amount_due"]) for row in schedule
+                                     if row["id"] != installment_id)
+        if amount_due < 0 or scheduled != ledger.paise(invoice["total_amount"]):
+            flash("Installment total must equal invoice total amount.", "danger")
             return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
         # Update installment
@@ -5183,7 +5198,7 @@ def installment_edit(installment_id):
                 remarks = ?,
                 updated_at = ?
             WHERE id = ?
-        """, (due_date, amount_due, remarks, now, installment_id))
+        """, (due_date, amount_due / 100, remarks, now, installment_id))
 
         conn.commit()
         log_activity(
@@ -5205,6 +5220,8 @@ def installment_edit(installment_id):
         return redirect(url_for("billing.invoice_view", invoice_id=invoice_id))
 
     except Exception as e:
+        if conn:
+            conn.rollback()
         flash(f"Error updating installment: {str(e)}", "danger")
         return redirect(url_for("billing.invoices"))
 
@@ -5405,6 +5422,8 @@ def invoice_new():
                 flash("Please enter at least one valid bill item.", "danger")
                 return redirect(url_for("billing.invoice_new"))
 
+            total_amount = ledger.paise(round(total_amount, 2)) / 100
+
             # Invalidate the token now that all validations have passed
             session.pop("invoice_form_token", None)
 
@@ -5532,14 +5551,14 @@ def invoice_new():
                     flash("Please enter valid installment count.", "danger")
                     return redirect(url_for("billing.invoice_new"))
 
-                installment_total = 0.0
+                installment_total = 0
 
                 for i in range(1, installment_count + 1):
                     due_date = request.form.get(f"due_date_{i}", "").strip()
                     amount_due_raw = request.form.get(f"amount_due_{i}", "0").strip()
                     remarks = request.form.get(f"remarks_{i}", "").strip()
 
-                    amount_due = float(amount_due_raw or 0)
+                    amount_due = ledger.paise(amount_due_raw)
 
                     if not due_date:
                         flash(f"Due date is required for installment {i}.", "danger")
@@ -5568,7 +5587,7 @@ def invoice_new():
                         invoice_id,
                         i,
                         due_date,
-                        amount_due,
+                        amount_due / 100,
                         0,
                         "pending",
                         remarks,
@@ -5576,7 +5595,7 @@ def invoice_new():
                         now
                     ))
 
-                if round(installment_total, 2) != round(total_amount, 2):
+                if installment_total != ledger.paise(total_amount):
                     flash("Installment total must exactly match the net invoice total.", "danger")
                     return redirect(url_for("billing.invoice_new"))
 
@@ -5737,6 +5756,15 @@ def invoice_edit(invoice_id):
             return jsonify(error='Record not found'),404
         flash('Posted values are preserved. Use a dated correction or reversal with a reason.','info')
         return redirect('/accuracy/?invoice_id='+str(invoice_id))
+    if request.method == "POST":
+        try:
+            ledger.begin(conn)
+            ledger.lock_invoice(conn, g.billing_institute_id, invoice_id)
+        except Exception:
+            conn.rollback()
+            conn.close()
+            flash("Unable to lock invoice for editing.", "danger")
+            return redirect(url_for("billing.invoices"))
     cur = conn.cursor()
 
     # Fetch the invoice
@@ -5891,6 +5919,8 @@ def invoice_edit(invoice_id):
                 flash("Please enter at least one valid bill item.", "danger")
                 return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
 
+            total_amount = ledger.paise(round(total_amount, 2)) / 100
+
             # Prevent reducing total below paid amount
             if total_amount < total_paid:
                 conn.close()
@@ -5948,155 +5978,106 @@ def invoice_edit(invoice_id):
                     now
                 ))
 
-            # Update installments
             if installment_type == "full":
                 due_date = request.form.get("full_due_date", "").strip()
-
                 if not due_date:
-                    conn.rollback()
-                    conn.close()
-                    flash("Please enter full payment due date.", "danger")
-                    return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
-
-                cur.execute("""
-                    UPDATE installment_plans
-                    SET due_date = ?,
-                        amount_due = ?,
-                        updated_at = ?
-                    WHERE invoice_id = ? AND installment_no = 1
-                """, (due_date, total_amount, now, invoice_id))
-
+                    raise ValueError("Please enter full payment due date.")
+                schedule = [(due_date, ledger.paise(total_amount), None)]
             elif installment_type == "custom":
                 installment_count = int(request.form.get("installment_count", 0) or 0)
-
                 if installment_count <= 0:
-                    conn.rollback()
-                    conn.close()
-                    flash("Please enter valid installment count.", "danger")
-                    return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
-
-                installment_total = 0.0
-
-                for i in range(1, installment_count + 1):
-                    due_date = request.form.get(f"due_date_{i}", "").strip()
-                    amount_due_raw = request.form.get(f"amount_due_{i}", "0").strip()
-                    remarks = request.form.get(f"remarks_{i}", "").strip()
-
-                    amount_due = float(amount_due_raw or 0)
-
+                    raise ValueError("Please enter valid installment count.")
+                schedule = []
+                for number in range(1, installment_count + 1):
+                    due_date = request.form.get(f"due_date_{number}", "").strip()
+                    amount = ledger.paise(request.form.get(f"amount_due_{number}"))
                     if not due_date:
-                        conn.rollback()
-                        conn.close()
-                        flash(f"Due date is required for installment {i}.", "danger")
-                        return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
+                        raise ValueError(f"Due date is required for installment {number}.")
+                    if amount <= 0:
+                        raise ValueError(f"Amount must be greater than 0 for installment {number}.")
+                    schedule.append((due_date, amount, request.form.get(f"remarks_{number}", "").strip()))
+            else:
+                raise ValueError("Invalid installment type selected.")
 
-                    if amount_due <= 0:
-                        conn.rollback()
-                        conn.close()
-                        flash(f"Amount must be greater than 0 for installment {i}.", "danger")
-                        return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
+            if sum(amount for _, amount, _ in schedule) != ledger.paise(total_amount):
+                raise ValueError("Installment total must equal invoice total amount.")
 
-                    installment_total += amount_due
-
+            existing = {row["installment_no"]: row for row in installments}
+            for number, (due_date, amount, remarks) in enumerate(schedule, start=1):
+                row = existing.get(number)
+                if row:
                     cur.execute("""
-                        SELECT id
-                        FROM installment_plans
-                        WHERE invoice_id = ? AND installment_no = ?
-                    """, (invoice_id, i))
-                    existing = cur.fetchone()
-
-                    if existing:
-                        cur.execute("""
-                            UPDATE installment_plans
-                            SET due_date = ?,
-                                amount_due = ?,
-                                remarks = ?,
-                                updated_at = ?
-                            WHERE invoice_id = ? AND installment_no = ?
-                        """, (due_date, amount_due, remarks, now, invoice_id, i))
-                    else:
-                        cur.execute("""
-                            INSERT INTO installment_plans (
-                                invoice_id,
-                                installment_no,
-                                due_date,
-                                amount_due,
-                                amount_paid,
-                                status,
-                                remarks,
-                                created_at,
-                                updated_at
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            invoice_id,
-                            i,
-                            due_date,
-                            amount_due,
-                            0,
-                            "pending",
-                            remarks,
-                            now,
-                            now
-                        ))
-
-                cur.execute("""
-                    DELETE FROM installment_plans
-                    WHERE invoice_id = ? AND installment_no > ?
-                """, (invoice_id, installment_count))
-
-                if abs(installment_total - total_amount) > 0.01:
-                    conn.rollback()
-                    conn.close()
-                    flash("Installment total must equal invoice total amount.", "danger")
-                    return redirect(url_for("billing.invoice_edit", invoice_id=invoice_id))
-
-                # Reallocate existing payments
-                cur.execute("""
-                    SELECT IFNULL(SUM(amount_received), 0) AS total_received
-                    FROM receipts
-                    WHERE invoice_id = ?
-                """, (invoice_id,))
-                total_received = float(cur.fetchone()["total_received"] or 0)
-
-                if total_received > 0:
+                        UPDATE installment_plans
+                        SET due_date = ?, amount_due = ?, remarks = ?, updated_at = ?
+                        WHERE id = ?
+                    """, (due_date, amount / 100, row["remarks"] if remarks is None else remarks, now, row["id"]))
+                else:
                     cur.execute("""
-                        SELECT id, installment_no, amount_due, remarks
-                        FROM installment_plans
-                        WHERE invoice_id = ?
-                        ORDER BY installment_no ASC
-                    """, (invoice_id,))
-                    new_installments = cur.fetchall()
+                        INSERT INTO installment_plans (
+                            invoice_id, installment_no, due_date, amount_due, amount_paid,
+                            status, remarks, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?, ?)
+                    """, (invoice_id, number, due_date, amount / 100, remarks, now, now))
 
-                    remaining_payment = total_received
+            if any(row["installment_no"] > len(schedule) for row in installments):
+                if hasattr(conn, "_conn"):
+                    reminder_table = "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='reminder_logs'"
+                else:
+                    reminder_table = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reminder_logs'"
+                if conn.execute(reminder_table).fetchone() and conn.execute("""
+                    SELECT 1 FROM reminder_logs r JOIN installment_plans ip ON r.installment_id=ip.id
+                    WHERE ip.invoice_id=? AND ip.installment_no>? AND r.institute_id=?
+                    LIMIT 1
+                """, (invoice_id, len(schedule), g.billing_institute_id)).fetchone():
+                    raise ValueError("Cannot remove installments with reminder history.")
 
-                    for installment in new_installments:
-                        inst_id = installment["id"]
-                        inst_amount_due = float(installment["amount_due"] or 0)
+            cur.execute("""
+                DELETE FROM installment_plans
+                WHERE invoice_id = ? AND installment_no > ?
+            """, (invoice_id, len(schedule)))
 
-                        if remaining_payment <= 0:
-                            cur.execute("""
-                                UPDATE installment_plans
-                                SET amount_paid = ?, status = 'pending', remarks = ?, updated_at = ?
-                                WHERE id = ?
-                            """, (0, ledger.preserve_installment_note(installment["remarks"], None), now, inst_id))
+            cur.execute("""
+                SELECT id, installment_no, amount_due, remarks
+                FROM installment_plans
+                WHERE invoice_id = ?
+                ORDER BY installment_no ASC
+            """, (invoice_id,))
+            new_installments = cur.fetchall()
 
-                        elif remaining_payment >= inst_amount_due:
-                            cur.execute("""
-                                UPDATE installment_plans
-                                SET amount_paid = ?, status = 'paid', remarks = ?, updated_at = ?
-                                WHERE id = ?
-                            """, (inst_amount_due, ledger.preserve_installment_note(installment["remarks"], "Fully paid"), now, inst_id))
-                            remaining_payment -= inst_amount_due
+            if [(row["installment_no"], ledger.paise(row["amount_due"])) for row in new_installments] != [
+                (number, amount) for number, (_, amount, _) in enumerate(schedule, start=1)
+            ]:
+                raise ValueError("Stored installment schedule differs from the invoice schedule.")
 
-                        else:
-                            cur.execute("""
-                                UPDATE installment_plans
-                                SET amount_paid = ?, status = 'partially_paid', remarks = ?, updated_at = ?
-                                WHERE id = ?
-                            """, (remaining_payment, ledger.preserve_installment_note(installment["remarks"],
-                                      f"Partial payment of {remaining_payment}"), now, inst_id))
-                            remaining_payment = 0
+            remaining_payment = total_paid
+
+            for installment in new_installments:
+                inst_id = installment["id"]
+                inst_amount_due = float(installment["amount_due"] or 0)
+
+                if remaining_payment <= 0:
+                    cur.execute("""
+                        UPDATE installment_plans
+                        SET amount_paid = ?, status = 'pending', remarks = ?, updated_at = ?
+                        WHERE id = ?
+                    """, (0, ledger.preserve_installment_note(installment["remarks"], None), now, inst_id))
+
+                elif remaining_payment >= inst_amount_due:
+                    cur.execute("""
+                        UPDATE installment_plans
+                        SET amount_paid = ?, status = 'paid', remarks = ?, updated_at = ?
+                        WHERE id = ?
+                    """, (inst_amount_due, ledger.preserve_installment_note(installment["remarks"], "Fully paid"), now, inst_id))
+                    remaining_payment -= inst_amount_due
+
+                else:
+                    cur.execute("""
+                        UPDATE installment_plans
+                        SET amount_paid = ?, status = 'partially_paid', remarks = ?, updated_at = ?
+                        WHERE id = ?
+                    """, (remaining_payment, ledger.preserve_installment_note(installment["remarks"],
+                              f"Partial payment of {remaining_payment}"), now, inst_id))
+                    remaining_payment = 0
 
             # Provision program access based on updated courses in the invoice
             for item in invoice_items_to_save:

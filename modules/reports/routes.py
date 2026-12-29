@@ -6,6 +6,7 @@ import calendar
 import openpyxl
 import openpyxl.styles
 from collections import defaultdict
+from pymysql.err import OperationalError as MySQLOperationalError
 from flask import Blueprint, render_template, send_file, flash, redirect, url_for, session, request, jsonify, abort, current_app
 from db import get_conn, get_company_profile, log_activity
 from modules.core.utils import login_required, admin_required
@@ -1962,6 +1963,9 @@ def upload_csv():
         cur = conn.cursor()
         current_inst = get_current_institute_id(default=1)
         
+        if table_name in ("installments", "installment_plans"):
+            ledger.begin(conn)
+
         rows_imported = 0
         errors = []
         
@@ -2346,19 +2350,25 @@ def upload_csv():
 
                 elif table_name == "installments" or table_name == "installment_plans":
                     inv_id = int(row.get("invoice_id", 0)) if row.get("invoice_id") else 0
-                    if ledger.available(conn) and conn.execute('SELECT 1 FROM invoice_postings WHERE invoice_id=? AND institute_id=?',(inv_id,current_inst)).fetchone():
+                    invoice = ledger.lock_invoice(conn, current_inst, inv_id)
+                    lock = ' FOR UPDATE' if hasattr(conn, '_conn') else ''
+                    if ledger.available(conn) and conn.execute(
+                        'SELECT 1 FROM invoice_postings WHERE invoice_id=? AND institute_id=?' + lock,
+                        (inv_id, current_inst),
+                    ).fetchone():
                         errors.append(f'Row {idx}: posted invoice history is immutable; use a dated correction')
                         continue
 
-                    if inv_id <= 0 or not conn.execute(
-                        "SELECT id FROM invoices WHERE id = ? AND institute_id = ?",
-                        (inv_id, current_inst),
-                    ).fetchone():
-                        errors.append(f"Row {idx}: invoice_id {inv_id} does not exist in this institute")
-                        continue
-
                     inst_no = int(row.get("installment_number") or row.get("installment_no") or 0)
-                    amt_due = float(row.get("amount") or row.get("amount_due") or 0)
+                    amt_due = ledger.paise(row.get("amount") or row.get("amount_due"))
+                    schedule = conn.execute(
+                        'SELECT installment_no, amount_due FROM installment_plans WHERE invoice_id=?' + lock,
+                        (inv_id,),
+                    ).fetchall()
+                    if inst_no <= 0 or amt_due < 0 or any(plan['installment_no'] == inst_no for plan in schedule):
+                        raise ValueError("Use a positive unused installment number and a nonnegative amount.")
+                    if amt_due + sum(ledger.paise(plan['amount_due']) for plan in schedule) > ledger.paise(invoice['total_amount']):
+                        raise ValueError("Installment total cannot exceed invoice total amount.")
                     amt_paid = float(row.get("amount_paid", 0)) if row.get("amount_paid") else 0
                     
                     cur.execute("""
@@ -2370,7 +2380,7 @@ def upload_csv():
                         inv_id,
                         inst_no,
                         parse_date(row.get("due_date", "")) or None,
-                        amt_due,
+                        amt_due / 100,
                         amt_paid,
                         row.get("status", "pending").strip() or "pending",
                         row.get("remarks", "").strip() or None,
@@ -2614,6 +2624,11 @@ def upload_csv():
                     rows_imported += 1
             
             except Exception as e:
+                if (table_name in ("installments", "installment_plans")
+                        and isinstance(e, MySQLOperationalError) and e.args[0] in (1205, 1213)):
+                    conn.rollback()
+                    conn.close()
+                    raise
                 errors.append(f"Row {idx}: {str(e)}")
         
         conn.commit()
