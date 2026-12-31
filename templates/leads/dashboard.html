@@ -94,10 +94,6 @@
   .progress-cell .pval { font-size: 22px; font-weight: 700; line-height: 1; }
   .progress-cell .plabel { font-size: 10px; color: #9ca3af; margin-top: 3px; }
 
-  .legacy-kpi .kpi-value {
-    font-size: 24px;
-    font-weight: 800;
-  }
 </style>
 {% endblock %}
 
@@ -117,7 +113,7 @@
 </div>
 
 <div class="row g-2 mb-3">
-  <div class="col-6 col-lg-2">
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', followup_due='overdue') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-danger">
         <div class="card-body">
@@ -128,18 +124,29 @@
       </div>
     </a>
   </div>
-  <div class="col-6 col-lg-2">
+  <div class="col-6 col-lg-3">
+    <a href="#uncontacted-leads" class="text-decoration-none">
+      <div class="card action-card border-start border-4 border-info">
+        <div class="card-body">
+          <div class="label">Uncontacted</div>
+          <div class="value text-info">{{ uncontacted_count }}</div>
+          <div class="hint">New leads to contact</div>
+        </div>
+      </div>
+    </a>
+  </div>
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', followup_due='today') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-warning">
         <div class="card-body">
-          <div class="label">Today Follow-ups</div>
+          <div class="label">Due Today</div>
           <div class="value text-warning">{{ today_followups_count }}</div>
           <div class="hint">Due today</div>
         </div>
       </div>
     </a>
   </div>
-  <div class="col-6 col-lg-2">
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', min_score='60', status_filter='active') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-danger">
         <div class="card-body">
@@ -150,7 +157,11 @@
       </div>
     </a>
   </div>
-  <div class="col-6 col-lg-2">
+</div>
+
+<!-- CRM Action Cards Row -->
+<div class="row g-2 mb-3">
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', date_from=now.strftime('%Y-%m-%d'), date_to=now.strftime('%Y-%m-%d')) }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-info">
         <div class="card-body">
@@ -161,7 +172,7 @@
       </div>
     </a>
   </div>
-  <div class="col-6 col-lg-2">
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', inactive='1') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-secondary">
         <div class="card-body">
@@ -172,21 +183,17 @@
       </div>
     </a>
   </div>
-  <div class="col-6 col-lg-2">
+  <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', converted_this_month='1') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-success">
         <div class="card-body">
           <div class="label">Converted This Month</div>
           <div class="value text-success">{{ converted_this_month }}</div>
-          <div class="hint">Admissions won</div>
+          <div class="hint">{{ conversion_rate }}% overall conversion</div>
         </div>
       </div>
     </a>
   </div>
-</div>
-
-<!-- CRM Action Cards Row -->
-<div class="row g-2 mb-3">
   <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', parent_discussion_status='Pending', status_filter='active') }}" class="text-decoration-none">
       <div class="card action-card border-start border-4 border-warning">
@@ -243,20 +250,45 @@
       <div class="card-body">
         {% if top_overdue_followups %}
           {% for l in top_overdue_followups %}
-          {% set wa_num = ((l.whatsapp or l.phone or '')|replace(' ', '')|replace('+', '')|replace('-', '')) %}
+          {% set wa_url = l|whatsapp_link %}
           <div class="action-item">
-            <div class="name">{{ l.name }}</div>
+            <div class="name">{{ l.name }} {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
             <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
             <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
             <div class="quick-actions">
               <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
-              {% if wa_num %}<a href="https://wa.me/{{ wa_num }}" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
+              {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
               <a href="{{ url_for('leads.lead_detail', lead_id=l.id) }}" class="btn btn-sm btn-primary">Open</a>
             </div>
           </div>
           {% endfor %}
         {% else %}
           <div class="text-success text-center py-3 small">No overdue follow-ups.</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-4">
+    <div class="card section-card h-100">
+      <div class="card-header fw-semibold" id="uncontacted-leads">New Leads Not Contacted</div>
+      <div class="card-body">
+        {% if new_not_contacted %}
+          {% for l in new_not_contacted %}
+          {% set wa_url = l|whatsapp_link %}
+          <div class="action-item">
+            <div class="name">{{ l.name }} {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
+            <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
+            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
+            <div class="quick-actions">
+              <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
+              {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
+              <a href="{{ url_for('leads.lead_detail', lead_id=l.id) }}" class="btn btn-sm btn-primary">Open</a>
+            </div>
+          </div>
+          {% endfor %}
+        {% else %}
+          <div class="text-muted text-center py-3 small">No uncontacted leads.</div>
         {% endif %}
       </div>
     </div>
@@ -271,14 +303,14 @@
       <div class="card-body">
         {% if top_hot_leads %}
           {% for l in top_hot_leads %}
-          {% set wa_num = ((l.whatsapp or l.phone or '')|replace(' ', '')|replace('+', '')|replace('-', '')) %}
+          {% set wa_url = l|whatsapp_link %}
           <div class="action-item">
-            <div class="name">{{ l.name }} <span class="badge bg-danger ms-1">{{ l.lead_score }}</span></div>
+            <div class="name">{{ l.name }} <span class="badge bg-danger ms-1">{{ l.lead_score }}</span> {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
             <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
             <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
             <div class="quick-actions">
               <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
-              {% if wa_num %}<a href="https://wa.me/{{ wa_num }}" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
+              {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
               <a href="{{ url_for('leads.lead_detail', lead_id=l.id) }}" class="btn btn-sm btn-primary">Open</a>
             </div>
           </div>
@@ -286,67 +318,6 @@
         {% else %}
           <div class="text-muted text-center py-3 small">No hot leads right now.</div>
         {% endif %}
-      </div>
-    </div>
-  </div>
-
-  <div class="col-12 col-lg-4">
-    <div class="card section-card h-100">
-      <div class="card-header fw-semibold">New Leads Not Contacted</div>
-      <div class="card-body">
-        {% if new_not_contacted %}
-          {% for l in new_not_contacted %}
-          {% set wa_num = ((l.whatsapp or l.phone or '')|replace(' ', '')|replace('+', '')|replace('-', '')) %}
-          <div class="action-item">
-            <div class="name">{{ l.name }}</div>
-            <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
-            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
-            <div class="quick-actions">
-              <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
-              {% if wa_num %}<a href="https://wa.me/{{ wa_num }}" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
-              <a href="{{ url_for('leads.lead_detail', lead_id=l.id) }}" class="btn btn-sm btn-primary">Open</a>
-            </div>
-          </div>
-          {% endfor %}
-        {% else %}
-          <div class="text-muted text-center py-3 small">No uncontacted new leads for today.</div>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="card section-card mb-3">
-  <div class="card-header fw-semibold">Secondary Snapshot (Legacy Metrics)</div>
-  <div class="card-body p-3">
-    <div class="row g-2 legacy-kpi">
-      <div class="col-6 col-md-3">
-        <div class="border rounded p-2 h-100">
-          <div class="small text-muted">Total Leads</div>
-          <div class="kpi-value text-primary">{{ total_leads }}</div>
-          <div class="small text-muted">This month: {{ total_leads_this_month }}</div>
-        </div>
-      </div>
-      <div class="col-6 col-md-3">
-        <div class="border rounded p-2 h-100">
-          <div class="small text-muted">Active Leads</div>
-          <div class="kpi-value text-info">{{ total_active }}</div>
-          <div class="small text-muted">This month: {{ active_this_month }}</div>
-        </div>
-      </div>
-      <div class="col-6 col-md-3">
-        <div class="border rounded p-2 h-100">
-          <div class="small text-muted">Converted</div>
-          <div class="kpi-value text-success">{{ converted_total }}</div>
-          <div class="small text-muted">Rate: {{ conversion_rate }}%</div>
-        </div>
-      </div>
-      <div class="col-6 col-md-3">
-        <div class="border rounded p-2 h-100">
-          <div class="small text-muted">Lost</div>
-          <div class="kpi-value text-warning">{{ lost_total }}</div>
-          <div class="small text-muted">This month: {{ lost_this_month }}</div>
-        </div>
       </div>
     </div>
   </div>
@@ -370,6 +341,10 @@
             <div class="pval text-warning">{{ lost_this_month }}</div>
             <div class="plabel">Lost</div>
           </div>
+        </div>
+        <div class="px-3 pb-2 small text-muted">{{ total_leads_this_month }} leads created this month</div>
+        <div class="px-3 pb-2 small text-muted">
+          All time · {{ total_leads }} leads · {{ total_active }} active · {{ converted_total }} converted · {{ lost_total }} lost
         </div>
       </div>
     </div>

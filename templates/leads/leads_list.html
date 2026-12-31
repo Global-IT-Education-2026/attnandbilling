@@ -77,7 +77,7 @@
     .mobile-leads-view { display: block; }
     .desktop-leads-view { display: none; }
   }
-  th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sortable { cursor: pointer; user-select: none; }
   th.sortable::after { content: ' ↕'; color: #adb5bd; font-size: 10px; }
   th.sort-asc::after { content: ' ↑'; color: #0d6efd; }
   th.sort-desc::after { content: ' ↓'; color: #0d6efd; }
@@ -85,10 +85,9 @@
   /* Compact desktop table */
   .desktop-leads-view { overflow: hidden; }
   .desktop-leads-view .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .desktop-leads-view table { font-size: 13px; min-width: 900px; }
-  .desktop-leads-view td, .desktop-leads-view th { vertical-align: middle !important; padding: 5px 8px !important; white-space: nowrap; }
-  .desktop-leads-view td.wrap-col { white-space: normal; max-width: 160px; }
-  .action-cell { white-space: nowrap; }
+  .desktop-leads-view table { font-size: 13px; overflow-wrap: anywhere; }
+  .desktop-leads-view td, .desktop-leads-view th { vertical-align: middle; padding: 5px 6px; }
+  .desktop-leads-view .badge { white-space: normal; }
 
   /* Sticky header */
   .desktop-leads-view thead th {
@@ -359,7 +358,7 @@
     {% for l in leads %}
     {% set initials = (l.name[:1] | upper) if l.name else '?' %}
     {% set stage_lower = l.stage | lower | replace(' ', '-') if l.stage else '' %}
-    {% set wa_num = ((l.whatsapp or l.phone or '')|replace(' ', '')|replace('+', '')|replace('-', '')) %}
+    {% set wa_url = l|whatsapp_link %}
     <div class="lead-card">
       <div class="lc-avatar">{{ initials }}</div>
       <div class="lc-body">
@@ -372,7 +371,7 @@
           <span class="lc-stage stage-{{ stage_lower }}">{{ l.stage }}</span>
           <span class="badge {% if l.temperature == 'Hot' %}bg-danger{% elif l.temperature == 'Warm' %}bg-warning text-dark{% elif l.temperature == 'Cold' %}bg-primary{% elif l.temperature == 'Converted' %}bg-success{% else %}bg-secondary{% endif %}">{{ l.temperature }}</span>
           {% if l.followup_status == 'overdue' %}
-            <span class="badge bg-danger">Overdue</span>
+            <span class="badge bg-danger">{{ l.overdue_days }}d late</span>
           {% elif l.followup_status == 'today' %}
             <span class="badge bg-warning text-dark">Today</span>
           {% endif %}
@@ -385,7 +384,7 @@
         </div>
         <div class="d-flex flex-wrap gap-1 mt-2">
           <a class="btn btn-sm btn-outline-primary" href="tel:{{ l.phone }}">Call</a>
-          {% if wa_num %}<a class="btn btn-sm btn-outline-success" target="_blank" href="https://wa.me/{{ wa_num }}">WhatsApp</a>{% endif %}
+          {% if wa_url %}<a class="btn btn-sm btn-outline-success" target="_blank" href="{{ wa_url }}" rel="noopener noreferrer">WhatsApp</a>{% endif %}
           <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('leads.lead_detail', lead_id=l.id) }}#followup-form">Add Follow-up</a>
           <a class="btn btn-sm btn-primary" href="{{ url_for('leads.lead_detail', lead_id=l.id) }}">Open</a>
         </div>
@@ -442,7 +441,7 @@
             <td data-sort-key="temperature" data-sort-value="{{ l.temperature }}">
               <span class="temp-pill {% if l.temperature == 'Hot' %}temp-hot{% elif l.temperature == 'Warm' %}temp-warm{% elif l.temperature == 'Cold' %}temp-cold{% elif l.temperature == 'Converted' %}temp-converted{% else %}temp-lost{% endif %}">{{ l.temperature }}</span>
               {% if l.followup_status == 'overdue' %}
-                <span class="badge bg-danger" style="font-size:10px;">Overdue</span>
+                <span class="badge bg-danger" style="font-size:10px;">{{ l.overdue_days }}d late</span>
               {% elif l.followup_status == 'today' %}
                 <span class="badge bg-warning text-dark" style="font-size:10px;">Today</span>
               {% endif %}
@@ -458,7 +457,7 @@
             <td data-sort-key="last_contact" data-sort-value="{{ l.last_contact_date or '' }}">
               <small class="text-muted">{{ l.last_contact_date | format_ist_datetime if l.last_contact_date else '—' }}</small>
             </td>
-            <td data-sort-key="owner" data-sort-value="{{ l.owner_name or l.owner_username or '' }}" style="white-space:nowrap;">
+            <td data-sort-key="owner" data-sort-value="{{ l.owner_name or l.owner_username or '' }}">
               {% set oname = l.owner_name or l.owner_username or 'Unassigned' %}
               {% set oinit = oname[:1]|upper %}
               <span style="display:inline-flex;align-items:center;gap:5px;">
@@ -467,6 +466,10 @@
               </span>
             </td>
             <td class="action-cell">
+              {% set wa_url = l|whatsapp_link %}
+              {% if wa_url %}
+              <a class="lead-action-btn" href="{{ wa_url }}" target="_blank" rel="noopener noreferrer" title="WhatsApp" aria-label="WhatsApp {{ l.name }}">💬</a>
+              {% endif %}
               <a class="lead-action-btn" href="{{ url_for('leads.lead_detail', lead_id=l.id) }}#followup-form" title="Add Follow-up" aria-label="Add follow-up for {{ l.name }}">📅</a>
             </td>
           </tr>

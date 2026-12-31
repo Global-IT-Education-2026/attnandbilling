@@ -1,11 +1,12 @@
 from contextlib import closing
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from flask import abort, Blueprint, render_template, session, flash, redirect, url_for, request, jsonify
 from werkzeug.exceptions import HTTPException
 from db import get_conn, log_activity
-from modules.core.utils import login_required
+from modules.core.utils import admin_required, login_required
 from services.billing_scope import require_actor, require_branch
 from services.tenant_context import get_current_institute_id
+from services.staff_feature_access import staff_feature_access
 from modules.leads import ai_helper
 from modules.leads import services as lead_services
 from modules.leads.helpers import get_lead_or_404_with_access
@@ -21,7 +22,9 @@ def refresh_crm_access():
         session.update(branch_id=actor["branch_id"],
                        can_view_all_branches=bool(actor["can_view_all_branches"]))
 
-IST = timezone(timedelta(hours=5, minutes=30))
+leads_bp.add_app_template_filter(lead_services.whatsapp_link)
+
+IST = lead_services.IST
 
 
 def _format_ist_datetime(value):
@@ -50,15 +53,7 @@ def _format_ist_datetime(value):
     if not parsed:
         return raw
 
-    if parsed.tzinfo:
-        parsed = parsed.astimezone(IST)
-    else:
-        import time
-        server_offset_seconds = time.localtime().tm_gmtoff
-        adjustment_seconds = 19800 - server_offset_seconds
-        parsed = parsed + timedelta(seconds=adjustment_seconds)
-
-    return parsed.strftime("%d-%m-%Y %I:%M %p")
+    return parsed.astimezone(IST).strftime("%d-%m-%Y %I:%M %p")
 
 GENDER_OPTIONS = ["Male", "Female", "Other", "Prefer not to say"]
 
@@ -165,14 +160,30 @@ def get_next_stages(current_stage):
     return lead_services.get_next_stages(current_stage)
 
 def parse_date(value):
-    value = (value or "").strip()
+    value = str(value or "").strip()
     if not value:
         return None
-    return value  # HTML date input already gives YYYY-MM-DD
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value if parsed.isoformat() == value else None
 
 
 def _today_ist_date_str():
     return datetime.now(IST).date().isoformat()
+
+
+def _date_shortcuts(today, offset):
+    return [
+        (label, (today + timedelta(days=days)).isoformat())
+        for label, days in [("Today", 0), ("Tomorrow", 1), (f"+{offset} days", offset), ("Next Week", 7)]
+    ]
+
+
+def _valid_mobile(value):
+    digits = "".join(character for character in value if character in "0123456789")
+    return len(digits) == 10 and digits[0] in "6789"
 
 
 def _date_part(value):
@@ -272,7 +283,7 @@ def dashboard():
     if request.args.get("source") == "Website" and request.args.get("stage") == "New Lead":
         return redirect(url_for("leads.leads_list", source="Website", stage="New Lead", status_filter="active"))
 
-    today = date.today()
+    today = datetime.now(IST).date()
     today_str = today.strftime("%Y-%m-%d")
     month_str = today.strftime("%Y-%m")
     inactive_cutoff = (today - timedelta(days=7)).strftime("%Y-%m-%d")
@@ -367,17 +378,17 @@ def dashboard():
     inactive_leads_count = cur.fetchone()["cnt"]
 
     cur.execute(f"""
-        SELECT l.*, u.full_name AS owner_name, u.username AS owner_username
+        SELECT l.*, u.full_name AS owner_name, u.username AS owner_username,
+               COUNT(*) OVER () AS uncontacted_count
         FROM leads l
         LEFT JOIN users u ON l.assigned_to_id = u.id AND u.institute_id = l.institute_id
         WHERE l.is_deleted = 0
           AND l.status = 'active'
-          AND substr(l.created_at, 1, 10) = ?
-          AND (l.last_contact_date IS NULL OR l.last_contact_date = '')
+          AND l.stage = 'New Lead' AND COALESCE(l.followup_count, 0) = 0
           {assigned_alias_filter_sql}
         ORDER BY l.created_at DESC
         LIMIT 5
-    """, [today_str] + assigned_params)
+    """, assigned_params)
     new_not_contacted = [lead_services.enrich_lead_for_crm(row, today=today) for row in cur.fetchall()]
 
     # Converted this month (prefer conversion_date, fall back to updated_at)
@@ -580,6 +591,7 @@ def dashboard():
         top_overdue_followups=overdue_followups[:5],
         top_hot_leads=hot_leads_all[:5],
         new_not_contacted=new_not_contacted,
+        uncontacted_count=new_not_contacted[0]["uncontacted_count"] if new_not_contacted else 0,
         hot_leads_count=hot_leads_count,
         inactive_leads_count=inactive_leads_count,
         new_leads_today=new_leads_today,
@@ -610,12 +622,18 @@ def dashboard():
 def lead_create():
     can_select_branch, session_branch_id = _get_branch_form_access()
 
+    today_ist = datetime.now(IST).date()
+    today_ist_str = today_ist.isoformat()
+
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         phone = request.form.get("phone", "").strip()
+        same_as_phone = request.form.get("same_as_phone")
         whatsapp = request.form.get("whatsapp", "").strip() or None
+        if same_as_phone == "1" or (same_as_phone is None and not whatsapp):
+            whatsapp = phone
         gender = request.form.get("gender", "").strip() or None
-        age = int(request.form.get("age")) if request.form.get("age") else None
+        age = _to_int_or_none(request.form.get("age"))
         education_status = request.form.get("education_status", "").strip() or None
         stream = request.form.get("stream", "").strip() or None
         institute_name = request.form.get("institute_name", "").strip() or None
@@ -634,9 +652,16 @@ def lead_create():
             request.form.get("branch_id"), can_select_branch, session_branch_id
         )
 
-        last_contact_date = parse_date(request.form.get("last_contact_date"))
-        next_followup_date = parse_date(request.form.get("next_followup_date"))
-        today_ist_str = _today_ist_date_str()
+        raw_last_contact = request.form.get("last_contact_date", "").strip()
+        raw_next_followup = request.form.get("next_followup_date", "").strip()
+        last_contact_date = parse_date(raw_last_contact or today_ist_str)
+        next_followup_date = parse_date(raw_next_followup or today_ist_str)
+
+        with closing(get_conn()) as conn:
+            active_courses = conn.execute(
+                "SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name",
+                (get_current_institute_id(),),
+            ).fetchall()
 
         lead_score = lead_services.compute_lead_score({
             "lead_source": lead_source,
@@ -648,30 +673,27 @@ def lead_create():
         assigned_to_id = session.get("user_id")
 
         status = lead_services.map_stage_to_status(stage)
-        if status in ("converted", "lost"):
-            next_followup_date = None
-
-        _phone_digits = ''.join(filter(str.isdigit, phone))
-        _wa_digits = ''.join(filter(str.isdigit, whatsapp or ''))
-        _phone_error = None
-        if not name or not phone:
-            _phone_error = "Name and Phone are required."
+        validation_error = None
+        if not all((name, phone, interested_courses, lead_source)):
+            validation_error = "Name, Phone, Interested Course, and Lead Source are required."
+        elif active_courses and interested_courses not in {row["course_name"] for row in active_courses}:
+            validation_error = "Choose an active course from this institute."
         elif stage not in lead_services.EDITABLE_STAGES:
-            _phone_error = (
+            validation_error = (
                 "Converted and Lost cannot be selected from the lead form. "
                 "Use the dedicated Convert or Mark Lost action."
             )
-        elif len(_phone_digits) != 10 or _phone_digits[0] not in '6789':
-            _phone_error = "Phone must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
-        elif not whatsapp:
-            _phone_error = "WhatsApp number is required and must be a valid 10-digit Indian mobile number."
-        elif len(_wa_digits) != 10 or _wa_digits[0] not in '6789':
-            _phone_error = "WhatsApp must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
+        elif not _valid_mobile(phone):
+            validation_error = "Phone must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
+        elif whatsapp and not _valid_mobile(whatsapp):
+            validation_error = "WhatsApp must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
+        elif not next_followup_date:
+            validation_error = "Enter a valid next follow-up date."
         _date_error = _validate_last_contact_date(last_contact_date, today_ist_str)
-        if not _phone_error and _date_error:
-            _phone_error = _date_error
+        if not validation_error and _date_error:
+            validation_error = _date_error
         
-        if not _phone_error:
+        if not validation_error:
             _conn_dup = get_conn()
             _cur_dup = _conn_dup.cursor()
             current_inst = get_current_institute_id(default=1)
@@ -681,20 +703,19 @@ def lead_create():
             ).fetchone()
             _conn_dup.close()
             if _dup_lead:
-                _phone_error = "A lead with the same name and phone number already exists."
+                validation_error = "A lead with the same name and phone number already exists."
 
-        if _phone_error:
-            _conn2 = get_conn()
-            _cur2 = _conn2.cursor()
-            _cur2.execute("SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name",
-                         (get_current_institute_id(),))
-            _active_courses = _cur2.fetchall()
-            _conn2.close()
-            flash(_phone_error, "danger")
+        if validation_error:
+            form_values = request.form.to_dict()
+            form_values.update(branch_id=branch_id, last_contact_date=last_contact_date,
+                               next_followup_date=next_followup_date, whatsapp=whatsapp, stage=stage)
+            flash(validation_error, "danger")
             return render_template(
                 "leads/lead_form.html",
-                lead=None,
+                lead=form_values,
                 mode="create",
+                same_as_phone=same_as_phone == "1" or (same_as_phone is None and whatsapp == phone),
+                date_shortcuts=_date_shortcuts(today_ist, 2),
                 genders=GENDER_OPTIONS,
                 educations=EDUCATION_OPTIONS,
                 streams=STREAM_OPTIONS,
@@ -702,7 +723,7 @@ def lead_create():
                 lead_sources=LEAD_SOURCE_OPTIONS,
                 decision_makers=DECISION_MAKER_OPTIONS,
                 timeframes=TIMEFRAME_OPTIONS,
-                active_courses=_active_courses,
+                active_courses=active_courses,
                 parent_discussion_status_options=PARENT_DISCUSSION_STATUS_OPTIONS,
                 visit_status_options=VISIT_STATUS_OPTIONS,
                 branches=_load_active_branches(),
@@ -807,6 +828,8 @@ def lead_create():
         "leads/lead_form.html",
         lead=None,
         mode="create",
+        same_as_phone=True,
+        date_shortcuts=_date_shortcuts(today_ist, 2),
         genders=GENDER_OPTIONS,
         educations=EDUCATION_OPTIONS,
         streams=STREAM_OPTIONS,
@@ -820,8 +843,8 @@ def lead_create():
         branches=_load_active_branches(),
         can_select_branch=can_select_branch,
         session_branch_id=session_branch_id,
-        last_contact_min_date=_today_ist_date_str(),
-        last_contact_max_date=_today_ist_date_str(),
+        last_contact_min_date=today_ist_str,
+        last_contact_max_date=today_ist_str,
         editable_stages=lead_services.EDITABLE_STAGES,
     )
 @leads_bp.route("/<int:lead_id>")
@@ -993,6 +1016,8 @@ def lead_detail(lead_id):
         linked_student=linked_student,
         smart_counselling_insight=smart_counselling_insight,
         lost_reasons=LOST_REASONS,
+        is_admin=session.get("role") == "admin",
+        terminal_stages=lead_services.TERMINAL_STAGES,
     )
 
 @leads_bp.route("/list")
@@ -1000,7 +1025,8 @@ def lead_detail(lead_id):
 def leads_list():
     conn = get_conn()
     cur = conn.cursor()
-    today_str = date.today().strftime("%Y-%m-%d")
+    today = datetime.now(IST).date()
+    today_str = today.isoformat()
 
     q = request.args.get("q", "").strip()
     stage = request.args.get("stage", "").strip()
@@ -1085,7 +1111,7 @@ def leads_list():
         params.append(int(min_score))
 
     if inactive == "1":
-        inactive_cutoff = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
+        inactive_cutoff = (today - timedelta(days=7)).strftime("%Y-%m-%d")
         query += " AND (l.last_contact_date IS NULL OR l.last_contact_date = '' OR l.last_contact_date < ?)"
         params.append(inactive_cutoff)
 
@@ -1124,7 +1150,7 @@ def leads_list():
     query += " ORDER BY l.created_at DESC"
 
     cur.execute(query, params)
-    leads = [lead_services.enrich_lead_for_crm(row) for row in cur.fetchall()]
+    leads = [lead_services.enrich_lead_for_crm(row, today=today) for row in cur.fetchall()]
 
     if temperature in ("Hot", "Warm", "Cold", "Converted", "Lost"):
         leads = [lead for lead in leads if lead.get("temperature") == temperature]
@@ -1134,7 +1160,6 @@ def leads_list():
     all_users = cur.fetchall()
 
     # Calculate metrics with role-aware scope
-    today = date.today()
     month_str = today.strftime("%Y-%m")
 
     metrics_filter_sql = " AND institute_id = ?"
@@ -1207,7 +1232,7 @@ def leads_list():
 
     conn.close()
 
-    stages = ["New Lead", "Contacted", "Interested", "Counseling Done", "Follow-up", "Converted", "Lost"]
+    stages = lead_services.VALID_STAGES
     sources = ["Walk-in", "Instagram", "Facebook", "WhatsApp", "Referral", "Banner", "College Campaign", "JustDial", "Other"]
 
     return render_template(
@@ -1245,82 +1270,65 @@ def leads_list():
         visit_status_options=VISIT_STATUS_OPTIONS,
     )
 
+def _save_followup(conn, lead, stage, method, outcome, note, next_date):
+    """Save the queue update and its history together, if the lead is still current."""
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = conn.cursor()
+    cur.execute("""
+        UPDATE leads
+        SET last_contact_date = ?, followup_count = COALESCE(followup_count, 0) + 1,
+            next_followup_date = ?, stage = ?, updated_at = ?
+        WHERE id = ? AND institute_id = ? AND is_deleted = 0
+          AND COALESCE(stage, '') = ? AND COALESCE(status, '') = ?
+          AND COALESCE(followup_count, 0) = ?
+          AND (? = 'admin' OR assigned_to_id = ?)
+    """, (
+        _today_ist_date_str(), next_date, stage, now, lead["id"], lead["institute_id"],
+        lead["stage"] or "", lead["status"] or "", lead["followup_count"] or 0,
+        session.get("role"), session.get("user_id"),
+    ))
+    if cur.rowcount != 1:
+        conn.rollback()
+        return False
+
+    cur.execute("""
+        INSERT INTO followups (
+            institute_id, lead_id, user_id, method, outcome, note, next_followup_date, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        lead["institute_id"], lead["id"], session.get("user_id"),
+        method, outcome, note, next_date, now,
+    ))
+    conn.commit()
+    return True
+
+
 @leads_bp.route("/<int:lead_id>/followups/new", methods=["POST"])
 @login_required
 def followup_add(lead_id):
-    conn = get_conn()
-    cur = conn.cursor()
-
-    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
-    if access_error == "not_found":
-        conn.close()
-        flash("Lead not found.", "danger")
-        return redirect(url_for("leads.leads_list"))
-    if access_error == "forbidden":
-        conn.close()
-        flash("Access denied for this lead.", "danger")
-        return redirect(url_for("leads.leads_list"))
-
+    detail_url = url_for("leads.lead_detail", lead_id=lead_id)
     method = request.form.get("method", "").strip() or None
     outcome = request.form.get("outcome", "").strip() or None
     note = request.form.get("note", "").strip() or None
     next_dt = parse_date(request.form.get("next_followup_date"))
 
-    now = datetime.now().isoformat(timespec="seconds")
-    today_str = _today_ist_date_str()
+    with closing(get_conn()) as conn:
+        lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
+        if access_error:
+            flash("Lead not found." if access_error == "not_found" else "Access denied for this lead.", "danger")
+            return redirect(url_for("leads.leads_list"))
 
-    # Insert follow-up
-    cur.execute("""
-        INSERT INTO followups (
-            institute_id,
-            lead_id,
-            user_id,
-            method,
-            outcome,
-            note,
-            next_followup_date,
-            created_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        lead["institute_id"],
-        lead_id,
-        session.get("user_id"),
-        method,
-        outcome,
-        note,
-        next_dt,
-        now
-    ))
-
-    # Lead updates
-    current_followup_count = lead["followup_count"] or 0
-    current_stage = lead["stage"] or "New Lead"
-
-    new_stage = current_stage
-    if current_stage == "New Lead":
-        new_stage = "Contacted"
-
-    cur.execute("""
-        UPDATE leads
-        SET last_contact_date = ?,
-            followup_count = ?,
-            next_followup_date = ?,
-            stage = ?,
-            updated_at = ?
-        WHERE id = ? AND institute_id = ?
-    """, (
-        today_str,
-        current_followup_count + 1,
-        next_dt,
-        new_stage,
-        now,
-        lead_id,
-        lead["institute_id"],
-    ))
-
-    conn.commit()
-    conn.close()
+        stage = lead["stage"] or "New Lead"
+        new_stage = "Contacted" if stage == "New Lead" else stage
+        if new_stage in lead_services.TERMINAL_STAGES:
+            next_dt = None
+        elif not next_dt:
+            flash("Enter a valid next follow-up date for an active lead.", "danger")
+            return redirect(detail_url + "#followup-form")
+        if not _save_followup(conn, lead, new_stage, method, outcome, note, next_dt):
+            flash("The lead changed while you were saving. Reload and try again.", "danger")
+            return redirect(detail_url + "#followup-form")
 
     log_activity(
         user_id=session.get("user_id"),
@@ -1357,7 +1365,7 @@ def lead_edit(lead_id):
         phone = request.form.get("phone", "").strip()
         whatsapp = request.form.get("whatsapp", "").strip() or None
         gender = request.form.get("gender", "").strip() or None
-        age = int(request.form.get("age")) if request.form.get("age") else None
+        age = _to_int_or_none(request.form.get("age"))
 
         education_status = request.form.get("education_status", "").strip() or None
         stream = request.form.get("stream", "").strip() or None
@@ -1383,8 +1391,8 @@ def lead_edit(lead_id):
             conn.close()
             raise
 
-        last_contact_date = parse_date(request.form.get("last_contact_date"))
-        next_followup_date = parse_date(request.form.get("next_followup_date"))
+        last_contact_date = parse_date(request.form.get("last_contact_date", lead.get("last_contact_date")))
+        next_followup_date = parse_date(request.form.get("next_followup_date", lead.get("next_followup_date")))
         lead_created_date = _date_part(lead.get("created_at")) or _today_ist_date_str()
         today_ist_str = _today_ist_date_str()
 
@@ -1399,8 +1407,6 @@ def lead_edit(lead_id):
         if status in ("converted", "lost"):
             next_followup_date = None
 
-        _phone_digits_edit = ''.join(filter(str.isdigit, phone))
-        _wa_digits_edit = ''.join(filter(str.isdigit, whatsapp or ''))
         _phone_error_edit = None
         if not name or not phone:
             _phone_error_edit = "Name and Phone are required."
@@ -1415,13 +1421,14 @@ def lead_edit(lead_id):
                 "Converted and Lost cannot be selected from the lead form. "
                 "Use the dedicated Convert or Mark Lost action."
             )
-        elif len(_phone_digits_edit) != 10 or _phone_digits_edit[0] not in '6789':
+        elif not _valid_mobile(phone):
             _phone_error_edit = "Phone must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
-        elif not whatsapp:
-            _phone_error_edit = "WhatsApp number is required and must be a valid 10-digit Indian mobile number."
-        elif len(_wa_digits_edit) != 10 or _wa_digits_edit[0] not in '6789':
+        elif whatsapp and not _valid_mobile(whatsapp):
             _phone_error_edit = "WhatsApp must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
-        _date_error_edit = _validate_last_contact_date(last_contact_date, lead_created_date)
+        _date_error_edit = (
+            _validate_last_contact_date(last_contact_date, lead_created_date)
+            if request.form.get("last_contact_date", "").strip() else None
+        )
         if not _phone_error_edit and _date_error_edit:
             _phone_error_edit = _date_error_edit
             
@@ -1910,6 +1917,8 @@ def followups_today():
         selected_tab=selected_tab,
         today=today,
         tomorrow=tomorrow,
+        date_shortcuts=_date_shortcuts(today_date, 3),
+        editable_stages=lead_services.EDITABLE_STAGES,
         all_users=all_users,
         selected_user_id=user_filter,
         is_admin=(current_user_role == "admin"),
@@ -1949,82 +1958,29 @@ def followups_quick_complete():
     if next_action:
         followup_note = (note + "\n" if note else "") + f"Next action: {next_action}"
 
-    if mode == "reschedule" and not next_dt:
-        flash("Next follow-up date is required for reschedule.", "danger")
-        if selected_user_id:
-            return redirect(url_for("leads.followups_today", tab=tab, user_id=selected_user_id))
-        return redirect(url_for("leads.followups_today", tab=tab))
-
+    queue_url = url_for("leads.followups_today", tab=tab, user_id=selected_user_id or None)
     if mode == "reschedule" and not outcome:
         outcome = "Call Later"
 
-    conn = get_conn()
-    cur = conn.cursor()
+    with closing(get_conn()) as conn:
+        lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
+        if access_error:
+            flash("Lead not found." if access_error == "not_found" else "Access denied for this lead.", "danger")
+            return redirect(queue_url)
 
-    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
-    if access_error == "not_found":
-        conn.close()
-        flash("Lead not found.", "danger")
-        if selected_user_id:
-            return redirect(url_for("leads.followups_today", tab=tab, user_id=selected_user_id))
-        return redirect(url_for("leads.followups_today", tab=tab))
-    if access_error == "forbidden":
-        conn.close()
-        flash("Access denied for this lead.", "danger")
-        if selected_user_id:
-            return redirect(url_for("leads.followups_today", tab=tab, user_id=selected_user_id))
-        return redirect(url_for("leads.followups_today", tab=tab))
-
-    now = datetime.now().isoformat(timespec="seconds")
-    today_str = _today_ist_date_str()
-
-    cur.execute("""
-        INSERT INTO followups (
-            institute_id,
-            lead_id,
-            user_id,
-            method,
-            outcome,
-            note,
-            next_followup_date,
-            created_at
+        current_stage = lead["stage"] or "New Lead"
+        new_stage = request.form.get("stage", "").strip() or (
+            "Contacted" if current_stage == "New Lead" else current_stage
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        lead["institute_id"],
-        lead_id,
-        session.get("user_id"),
-        method,
-        outcome or None,
-        followup_note or None,
-        next_dt,
-        now
-    ))
-
-    current_followup_count = lead["followup_count"] or 0
-    current_stage = lead["stage"] or "New Lead"
-    new_stage = "Contacted" if current_stage == "New Lead" else current_stage
-
-    cur.execute("""
-        UPDATE leads
-        SET last_contact_date = ?,
-            followup_count = ?,
-            next_followup_date = ?,
-            stage = ?,
-            updated_at = ?
-        WHERE id = ? AND institute_id = ?
-    """, (
-        today_str,
-        current_followup_count + 1,
-        next_dt,
-        new_stage,
-        now,
-        lead_id,
-        lead["institute_id"],
-    ))
-
-    conn.commit()
-    conn.close()
+        if current_stage in lead_services.TERMINAL_STAGES or new_stage not in lead_services.EDITABLE_STAGES:
+            flash("Choose an active stage. Use the dedicated Convert or Mark Lost action to close a lead.", "danger")
+            return redirect(queue_url)
+        if not next_dt:
+            flash("Enter a valid next follow-up date for an active lead.", "danger")
+            return redirect(queue_url)
+        if not _save_followup(conn, lead, new_stage, method, outcome or None, followup_note or None, next_dt):
+            flash("The lead changed while you were saving. Reload and try again.", "danger")
+            return redirect(queue_url)
 
     action_label = "Follow-up rescheduled" if mode == "reschedule" else "Follow-up completed"
     log_activity(
@@ -2036,18 +1992,18 @@ def followups_quick_complete():
         description=(
             f"{action_label} for {lead['name']} - Method: {method}, "
             f"Outcome: {outcome or 'Not specified'}, Next: {next_dt or 'Not set'}, "
-            f"Next action: {next_action or 'Not specified'}"
+            f"Next action: {next_action or 'Not specified'}, Stage: {new_stage}"
         )
     )
 
     flash(action_label + ".", "success")
-    if selected_user_id:
-        return redirect(url_for("leads.followups_today", tab=tab, user_id=selected_user_id))
-    return redirect(url_for("leads.followups_today", tab=tab))
+    return redirect(queue_url)
+
+
 @leads_bp.route("/pipeline")
 @login_required
 def pipeline():
-    stages = ["New Lead", "Contacted", "Interested", "Counseling Done", "Follow-up", "Converted", "Lost"]
+    stages = lead_services.VALID_STAGES
 
     conn = get_conn()
     cur = conn.cursor()
@@ -2581,6 +2537,8 @@ def activity_log():
 
 @leads_bp.route("/<int:lead_id>/delete", methods=["POST"])
 @login_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
+@admin_required
 def lead_delete(lead_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -2621,12 +2579,11 @@ def lead_delete(lead_id):
 
 @leads_bp.route("/deleted")
 @login_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
+@admin_required
 def deleted_leads():
     conn = get_conn()
     cur = conn.cursor()
-
-    current_user_id = session.get("user_id")
-    current_user_role = session.get("role")
 
     q = request.args.get("q", "").strip()
 
@@ -2640,11 +2597,6 @@ def deleted_leads():
         WHERE l.is_deleted = 1 AND l.institute_id = ?
     """
     params = [get_current_institute_id()]
-
-    # Staff sees only own deleted leads
-    if current_user_role != "admin":
-        query += " AND l.assigned_to_id = ?"
-        params.append(current_user_id)
 
     if q:
         query += " AND (l.name LIKE ? OR l.phone LIKE ? OR l.whatsapp LIKE ?)"
@@ -2662,10 +2614,11 @@ def deleted_leads():
         "leads/deleted_leads.html",
         leads=leads,
         q=q,
-        is_admin=(current_user_role == "admin")
     )
 @leads_bp.route("/<int:lead_id>/restore", methods=["POST"])
 @login_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
+@admin_required
 def lead_restore(lead_id):
     conn = get_conn()
     cur = conn.cursor()

@@ -1,34 +1,49 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import re
+from urllib.parse import urlencode
 
 from werkzeug.exceptions import Forbidden
 
 from db import log_activity
 from services.billing_scope import require_actor
-from services.tenant_context import get_current_institute_id
-
-VALID_STAGES = [
-    "New Lead",
-    "Contacted",
-    "Interested",
-    "Counseling Done",
-    "Follow-up",
-    "Converted",
-    "Lost",
-]
+from services.tenant_context import get_current_institute_id, get_current_tenant
 
 EDITABLE_STAGES = [
     "New Lead",
     "Contacted",
     "Interested",
+    "Visit Scheduled",
+    "Demo",
     "Counseling Done",
     "Follow-up",
 ]
 
+VALID_STAGES = [*EDITABLE_STAGES, "Converted", "Lost"]
 TERMINAL_STAGES = {"Converted", "Lost"}
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def whatsapp_link(lead):
+    """Build a click-to-chat link using the current institute's branding."""
+    number = re.sub(r"[^0-9]", "", lead.get("whatsapp") or lead.get("phone") or "")
+    if not re.fullmatch(r"(?:91|0)?[6-9][0-9]{9}", number):
+        return ""
+
+    tenant = get_current_tenant()
+    sender = tenant.short_name if tenant and tenant.short_name else "the admissions team"
+    course = lead.get("interested_courses") or "your course"
+    messages = {
+        "New Lead": f"Thanks for your interest in {course}. How can we help?",
+        "Contacted": f"I'm following up on our conversation about {course}. Any questions?",
+        "Visit Scheduled": f"I'm confirming your visit about {course}. Does the scheduled time still work?",
+    }
+    greeting = messages.get(lead.get("stage"), f"Can we help with next steps for {course}?")
+    message = f"Hi! This is {sender}. {greeting}"
+    return f"https://wa.me/91{number[-10:]}?{urlencode({'text': message})}"
 
 
 def _parse_yyyy_mm_dd(value):
-    text = (value or "").strip()
+    text = str(value or "").strip()
     if not text:
         return None
     try:
@@ -159,14 +174,17 @@ def get_next_action(lead):
 
 def enrich_lead_for_crm(lead, today=None):
     lead_dict = dict(lead)
+    today = today or datetime.now(IST).date()
     followup_status = get_followup_status(lead_dict.get("next_followup_date"), today=today)
     score = lead_dict.get("lead_score")
     stage = lead_dict.get("stage")
 
     lead_dict["followup_status"] = followup_status
-    if lead_dict.get("status") in ("converted", "lost"):
+    if stage in TERMINAL_STAGES or lead_dict.get("status") in ("converted", "lost"):
         lead_dict["followup_status"] = "none"
         followup_status = "none"
+    due_date = _parse_yyyy_mm_dd(lead_dict.get("next_followup_date"))
+    lead_dict["overdue_days"] = (today - due_date).days if followup_status == "overdue" else 0
     lead_dict["inactive_days"] = get_inactive_days(
         lead_dict.get("last_contact_date"),
         lead_dict.get("updated_at"),
@@ -182,7 +200,10 @@ def get_next_stages(current_stage):
     stage_flow = {
         "New Lead": [{"name": "Contacted", "color": "primary"}],
         "Contacted": [{"name": "Interested", "color": "info"}],
-        "Interested": [{"name": "Counseling Done", "color": "warning"}],
+        "Interested": [{"name": "Counseling Done", "color": "warning"},
+                       {"name": "Visit Scheduled", "color": "info"}],
+        "Visit Scheduled": [{"name": "Demo", "color": "info"}],
+        "Demo": [{"name": "Counseling Done", "color": "warning"}],
         "Counseling Done": [{"name": "Follow-up", "color": "secondary"}],
         "Follow-up": [
             {"name": "Converted", "color": "success"},
