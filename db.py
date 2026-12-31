@@ -813,6 +813,9 @@ def init_db():
         )
     """)
 
+    from services.course_fee_components import init_sqlite_schema as init_course_fee_components
+    init_course_fee_components(conn)
+
     # ---------- BATCHES ----------
     cur.execute("""
         CREATE TABLE IF NOT EXISTS batches (
