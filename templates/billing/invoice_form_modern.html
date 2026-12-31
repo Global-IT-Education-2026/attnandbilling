@@ -1288,6 +1288,9 @@
     }
   }
 
+  const courseFeeComponents = {{ course_fee_components|default({})|tojson }};
+  const invoiceCourses = {{ courses|tojson }};
+
   // Initialize TomSelect for course dropdown in a specific row
   function initCourseSelect(selectElement) {
     // Check if already initialized
@@ -1307,9 +1310,12 @@
   }
 
   // Create a new item row
-  function createItemRow(item = null) {
+  function createItemRow(item = null, feeGroup = null) {
     const row = document.createElement('div');
     row.className = 'item-row';
+    row.feeGroup = feeGroup;
+    const isComponent = Boolean(item?.component_key);
+    const discountLocked = item?.allow_discount === false;
 
     // MySQL DECIMAL values are serialized to JSON as strings. Normalize them
     // before formatting so one existing item cannot stop the entire editor.
@@ -1318,15 +1324,6 @@
     const lineTotal = Number(item?.line_total ?? 0);
     const storedDiscount = Number(item?.discount ?? 0);
     
-    const courseSelectOptions = `
-      <option value="">💬 Custom Item</option>
-      {% for c in courses %}
-      <option value="{{ c.id }}" data-name="{{ c.course_name }}" data-fee="{{ c.fee }}">
-        {{ c.course_name }} - ₹ {{ c.fee }}
-      </option>
-      {% endfor %}
-    `;
-
     const calculatedDiscount = (quantity * unitPrice) - lineTotal;
     const discount = item
       ? Math.max(0, Number.isFinite(storedDiscount) ? storedDiscount : calculatedDiscount)
@@ -1336,37 +1333,35 @@
     row.innerHTML = `
       <div class="item-field-group">
         <label>Course</label>
-        <select name="item_course_id[]" class="course-select" data-course-name="${item?.course_name || ''}" onchange="handleCourseSelect(this)">
-          ${courseSelectOptions}
-        </select>
-        ${item?.course_name ? `<div style="font-size: 12px; color: #666; margin-top: 4px;">📌 ${item.course_name}</div>` : ''}
+        <select name="item_course_id[]" class="course-select" ${isComponent ? 'hidden' : ''}></select>
+        <div class="invoice-item-description"></div>
         <label>Existing admission ID (additional invoices only)</label><input name="item_admission_id[]" maxlength="32" placeholder="Admission ID">
-        <input type="hidden" name="item_course_name[]" value="${item?.course_name || ''}">
+        <input type="hidden" name="item_course_name[]">
       </div>
 
       <div class="item-field-group">
         <label>Qty</label>
         <input type="number" name="item_qty[]" class="item-qty" min="1" step="1" 
-               value="${Number.isFinite(quantity) && quantity > 0 ? quantity : 1}" oninput="calculateInvoiceTotals()">
+               value="${Number.isFinite(quantity) && quantity > 0 ? quantity : 1}" ${isComponent ? 'readonly' : ''} oninput="calculateInvoiceTotals()">
       </div>
 
       <div class="item-field-group">
         <label>Rate</label>
         <div class="currency-wrapper">
           <input type="number" name="item_rate[]" class="item-rate" min="0" step="0.01"
-                 value="${item && Number.isFinite(unitPrice) ? unitPrice.toFixed(2) : '0.00'}" oninput="calculateInvoiceTotals()">
+                 value="${item && Number.isFinite(unitPrice) ? unitPrice.toFixed(2) : '0.00'}" ${isComponent ? 'readonly' : ''} oninput="calculateInvoiceTotals()">
         </div>
       </div>
 
       <div class="item-field-group">
         <label>Discount</label>
         <div class="discount-group">
-          <select class="discount-type" onchange="calculateInvoiceTotals()">
+          <select class="discount-type" ${discountLocked ? 'disabled' : ''} onchange="calculateInvoiceTotals()">
             <option value="flat">₹</option>
             <option value="percent">%</option>
           </select>
           <input type="number" class="discount-value" min="0" step="0.01"
-                 value="${discountDisplayValue}" oninput="calculateInvoiceTotals()">
+                 value="${discountDisplayValue}" ${discountLocked ? 'disabled' : ''} oninput="calculateInvoiceTotals()">
         </div>
         <input type="hidden" name="item_discount[]" class="item-discount" value="${discount.toFixed(2)}">
         <div class="discount-calc-helper"></div>
@@ -1380,24 +1375,52 @@
         </div>
       </div>
 
-      <button type="button" class="item-delete-btn" onclick="this.closest('.item-row').remove(); calculateInvoiceTotals();">
+      <button type="button" class="item-delete-btn" aria-label="${feeGroup ? 'Remove all fees for this course' : 'Remove item'}">
         ✕
       </button>
     `;
 
-    // Initialize TomSelect and set course selection if item has course_id
-    const courseSelectElement = row.querySelector('.course-select');
-    if (courseSelectElement) {
-      setTimeout(() => {
-        initCourseSelect(courseSelectElement);
-        if (item && item.course_id) {
-          courseSelectElement.value = item.course_id;
-          if (courseSelectElement.tomselect) {
-            courseSelectElement.tomselect.sync();
+    const select = row.querySelector('.course-select');
+    if (isComponent) {
+      select.add(new Option('', item.course_id));
+    } else {
+      select.add(new Option('💬 Custom Item', ''));
+      for (const course of invoiceCourses) {
+        const option = new Option(course.course_name + ' - ₹ ' + course.fee, course.id);
+        option.dataset.name = course.course_name;
+        option.dataset.fee = course.fee;
+        select.add(option);
+      }
+    }
+    if (item?.course_id) select.value = item.course_id;
+    const description = item?.description ?? item?.course_name ?? '';
+    row.querySelector('.invoice-item-description').textContent = description;
+    row.querySelector('[name="item_course_name[]"]').value = description;
+    const admissionInput = row.querySelector('[name="item_admission_id[]"]');
+    admissionInput.value = item?.admission_id ?? '';
+    if (feeGroup) {
+      admissionInput.addEventListener('input', () => {
+        for (const sibling of row.parentElement.children) {
+          if (sibling.feeGroup === feeGroup) {
+            sibling.querySelector('[name="item_admission_id[]"]').value = admissionInput.value;
           }
         }
-      }, 100);
+      });
     }
+    row.querySelector('.item-delete-btn').addEventListener('click', () => {
+      if (feeGroup) {
+        for (const sibling of Array.from(row.parentElement.children)) {
+          if (sibling.feeGroup === feeGroup) sibling.remove();
+        }
+      } else {
+        select.tomselect?.destroy();
+        row.remove();
+      }
+      calculateInvoiceTotals();
+    });
+    if (!isComponent) queueMicrotask(() => {
+      if (row.isConnected) initCourseSelect(select);
+    });
 
     return row;
   }
@@ -1412,13 +1435,29 @@
   // Handle course selection
   function handleCourseSelect(selectEl) {
     const row = selectEl.closest('.item-row');
-    const selected = selectEl.options[selectEl.selectedIndex];
+    const selected = selectEl.selectedOptions[0];
+    const components = courseFeeComponents[selectEl.value];
+    if (components?.length) {
+      const feeGroup = {};
+      const admissionId = row.querySelector('[name="item_admission_id[]"]').value;
+      const fees = components.map(component => createItemRow({
+        ...component,
+        course_id: selectEl.value,
+        unit_price: component.amount,
+        line_total: component.amount,
+        admission_id: admissionId
+      }, feeGroup));
+      row.replaceWith(...fees);
+      selectEl.tomselect?.destroy();
+      calculateInvoiceTotals();
+      return;
+    }
     const rateInput = row.querySelector('input[name="item_rate[]"]');
     const qtyInput = row.querySelector('input[name="item_qty[]"]');
     const courseNameInput = row.querySelector('input[name="item_course_name[]"]');
 
-    const courseName = selected.getAttribute('data-name') || selected.textContent;
-    const courseFee = parseFloat(selected.getAttribute('data-fee')) || 0;
+    const courseName = selected?.dataset.name || '';
+    const courseFee = parseFloat(selected?.dataset.fee) || 0;
 
     // Update course name hidden field
     if (courseNameInput) {
@@ -1426,14 +1465,9 @@
     }
 
     // Update course name display
-    const courseNameDisplay = row.querySelector('[style*="color: #666"]');
-    if (courseNameDisplay && selected.value) {
-      courseNameDisplay.textContent = '📌 ' + courseName;
-    }
+    row.querySelector('.invoice-item-description').textContent = courseName;
 
-    if (courseFee > 0) {
-      rateInput.value = courseFee.toFixed(2);
-    }
+    rateInput.value = courseFee.toFixed(2);
     if (!qtyInput.value || parseFloat(qtyInput.value) <= 0) {
       qtyInput.value = 1;
     }
@@ -1461,15 +1495,13 @@
       let absDiscount = 0;
       let isInvalidDiscount = false;
 
-      if (discValEl && discTypeEl) {
+      if (discValEl && discTypeEl && !discValEl.disabled) {
         const discountValue = parseFloat(discValEl.value) || 0;
         const discountType = discTypeEl.value;
 
-        if (discountType === 'percent') {
-          absDiscount = Math.round(gross * (discountValue / 100));
-        } else {
-          absDiscount = Math.round(discountValue);
-        }
+        const discount = discountType === 'percent' ? gross * discountValue / 100 : discountValue;
+        const precision = row.querySelector('.course-select').hidden ? 100 : 1;
+        absDiscount = Math.round(discount * precision) / precision;
 
         // Apply 15% max discount validation if not admin
         if (!isAdmin) {
@@ -1502,7 +1534,7 @@
           discValEl.style.borderColor = '';
           discValEl.style.boxShadow = '';
         }
-      } else {
+      } else if (!discValEl?.disabled) {
         absDiscount = Math.round(parseFloat(discHiddenEl?.value) || 0);
       }
 
@@ -1743,11 +1775,6 @@
       editModeData.items.forEach(item => {
         const row = createItemRow(item);
         container.appendChild(row);
-        // Initialize course select after adding row
-        const courseSelect = row.querySelector('.course-select');
-        if (courseSelect) {
-          setTimeout(() => initCourseSelect(courseSelect), 150);
-        }
       });
     } else if (document.querySelectorAll('.item-row').length === 0) {
       addItemRow();

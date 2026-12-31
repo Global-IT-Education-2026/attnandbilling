@@ -1,8 +1,10 @@
 from services import finance_ledger as ledger
 from flask import Blueprint, render_template, request, session, redirect, url_for, flash, Response, jsonify, current_app, g
 from datetime import date, datetime, timedelta
+from collections import Counter
 import calendar
 import logging
+import math
 import uuid
 from db import get_conn, log_activity
 from modules.core.utils import login_required, admin_required
@@ -21,7 +23,7 @@ from services.document_numbers import allocate_document_number
 from services.invoice_form import load_booking_branches, require_booking_branch
 from services.billing_scope import scoped_billing, require_branch
 from services.student_messages import registration_message, invoice_message, receipt_message, personalize_student_message
-from services import cashfree, payment_links
+from services import cashfree, course_fee_components as fee_components, payment_links
 from services.subscriptions import (
     PlanLimitExceeded,
     SubscriptionAccessDenied,
@@ -1229,6 +1231,7 @@ def dashboard():
 
 @billing_bp.route("/student/<int:student_id>/enrollment-agreement/<int:invoice_id>")
 @login_required
+@_billing_access(resource="invoices", parameter="invoice_id")
 def student_enrollment_agreement(student_id, invoice_id):
     """Display printable enrollment agreement for student"""
     conn = get_conn()
@@ -1240,9 +1243,9 @@ def student_enrollment_agreement(student_id, invoice_id):
             students.*,
             branches.branch_name
         FROM students
-        LEFT JOIN branches ON students.branch_id = branches.id
-        WHERE students.id = ?
-    """, (student_id,))
+        LEFT JOIN branches ON students.branch_id = branches.id AND students.institute_id = branches.institute_id
+        WHERE students.id = ? AND students.institute_id = ?
+    """, (student_id, g.billing_institute_id))
     student = cur.fetchone()
 
     if not student:
@@ -1254,8 +1257,8 @@ def student_enrollment_agreement(student_id, invoice_id):
     cur.execute("""
         SELECT *
         FROM invoices
-        WHERE id = ? AND student_id = ?
-    """, (invoice_id, student_id))
+        WHERE id = ? AND student_id = ? AND institute_id = ?
+    """, (invoice_id, student_id, g.billing_institute_id))
     invoice = cur.fetchone()
 
     if not invoice:
@@ -1285,12 +1288,13 @@ def student_enrollment_agreement(student_id, invoice_id):
     cur.execute("""
         SELECT IFNULL(SUM(amount_received), 0) AS total_paid
         FROM receipts
-        WHERE invoice_id = ?
-    """, (invoice_id,))
+        WHERE invoice_id = ? AND institute_id = ?
+    """, (invoice_id, g.billing_institute_id))
     payment_info = cur.fetchone()
     total_paid = float(payment_info["total_paid"] or 0)
     balance = float(invoice["total_amount"] or 0) - total_paid
-    if ledger.available(conn):balance=ledger.totals(conn,get_current_institute_id(default=1),invoice_id)['outstanding']/100
+    if ledger.available(conn):
+        balance = ledger.totals(conn, g.billing_institute_id, invoice_id)["outstanding"] / 100
 
     conn.close()
 
@@ -4077,7 +4081,7 @@ def student_profile(student_id):
     # Split course sources for explicit labeling in UI
     student_invoiced_courses = []
     for item in invoice_items:
-        course_name = (item['description'] or '').strip()
+        course_name, _, _ = fee_components.split_description((item['description'] or '').strip())
         if course_name and course_name not in student_invoiced_courses:
             student_invoiced_courses.append(course_name)
 
@@ -4491,14 +4495,29 @@ COURSE_CATEGORIES = [
 ]
 
 
+def _course_form(course, breakup=(), status=200):
+    return render_template(
+        "billing/course_form.html", course=course, breakup=breakup,
+        fee_amounts={row["component_key"]: row["amount"] for row in breakup},
+        fee_components=fee_components.COMPONENTS,
+        course_domains=COURSE_DOMAINS, course_categories=COURSE_CATEGORIES,
+    ), status
+
+
 @billing_bp.route("/course/new", methods=["GET", "POST"])
 @login_required
+@_billing_access()
 def course_new():
-    current_inst = get_current_institute_id(default=1)
+    current_inst = g.billing_institute_id
     if request.method == "POST":
         course_name = request.form["course_name"].strip()
         duration = request.form["duration"].strip()
         fee = request.form["fee"].strip()
+        try:
+            code, breakup = fee_components.parse_form(request.form, fee)
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return _course_form(None, status=400)
         course_domain = request.form.get("course_domain", "").strip() or None
         course_category = request.form.get("course_category", "").strip() or None
         show_on_website = 1 if request.form.get("show_on_website") else 0
@@ -4543,6 +4562,18 @@ def course_new():
         ))
 
         course_id = cur.lastrowid
+        if breakup:
+            try:
+                fee_components.replace(cur, current_inst, course_id, code, breakup)
+            except fee_components.FeeSchemaUnavailable as exc:
+                conn.rollback()
+                conn.close()
+                flash(str(exc), "danger")
+                return _course_form(None, status=503)
+            except Exception:
+                conn.rollback()
+                conn.close()
+                raise
         conn.commit()
         conn.close()
 
@@ -4558,16 +4589,16 @@ def course_new():
         flash("Course added successfully.", "success")
         return redirect(url_for("billing.courses"))
 
-    return render_template("billing/course_form.html", course=None,
-                           course_domains=COURSE_DOMAINS, course_categories=COURSE_CATEGORIES)
+    return _course_form(None)
 
 
 @billing_bp.route("/course/<int:id>/edit", methods=["GET", "POST"])
 @login_required
+@_billing_access()
 def course_edit(id):
     conn = get_conn()
     cur = conn.cursor()
-    current_inst = get_current_institute_id(default=1)
+    current_inst = g.billing_institute_id
 
     cur.execute("""
         SELECT *
@@ -4585,6 +4616,12 @@ def course_edit(id):
         course_name = request.form["course_name"].strip()
         duration = request.form["duration"].strip()
         fee = request.form["fee"].strip()
+        try:
+            code, breakup = fee_components.parse_form(request.form, fee)
+        except ValueError as exc:
+            conn.close()
+            flash(str(exc), "danger")
+            return _course_form(course, status=400)
         course_domain = request.form.get("course_domain", "").strip() or None
         course_category = request.form.get("course_category", "").strip() or None
         show_on_website = 1 if request.form.get("show_on_website") else 0
@@ -4630,6 +4667,18 @@ def course_edit(id):
                 WHERE course_id = ? AND institute_id = ? AND (snapshot_course_duration IS NULL OR TRIM(snapshot_course_duration) = '')
             """, (dur_text, id, current_inst))
 
+        if breakup or fee_components.load(cur, current_inst, id):
+            try:
+                fee_components.replace(cur, current_inst, id, code, breakup)
+            except fee_components.FeeSchemaUnavailable as exc:
+                conn.rollback()
+                conn.close()
+                flash(str(exc), "danger")
+                return _course_form(course, status=503)
+            except Exception:
+                conn.rollback()
+                conn.close()
+                raise
         conn.commit()
         conn.close()
 
@@ -4645,9 +4694,9 @@ def course_edit(id):
         flash("Course updated successfully.", "success")
         return redirect(url_for("billing.courses"))
 
+    breakup = fee_components.load(cur, current_inst, id)
     conn.close()
-    return render_template("billing/course_form.html", course=course,
-                           course_domains=COURSE_DOMAINS, course_categories=COURSE_CATEGORIES)
+    return _course_form(course, breakup)
 
 
 @billing_bp.route("/course/<int:id>/toggle_active", methods=["POST"])
@@ -5295,6 +5344,25 @@ def _resolve_invoice_item_course_id(cur, raw_course_id, description, institute_i
     return row["id"] if row else None
 
 
+def _validate_invoice_fee_line(options, counts, course_id, description, qty, rate, discount, historical=()):
+    if not all(math.isfinite(value) for value in (qty, rate, discount)):
+        raise ValueError("Invoice quantities, rates and discounts must be finite numbers.")
+    key = fee_components.validate_invoice_line(options, course_id, description, rate, discount, historical)
+    if key:
+        if qty != 1:
+            raise ValueError("Fee Breakup lines must have a quantity of 1. Add the course again for another purchase.")
+        if discount > 0:
+            fee_components.money(discount)
+        counts.setdefault(course_id, Counter())[key] += 1
+
+
+def _validate_invoice_fee_groups(counts):
+    expected_keys = {key for key, _, _ in fee_components.COMPONENTS}
+    for keys in counts.values():
+        if keys.keys() != expected_keys or len(set(keys.values())) != 1:
+            raise ValueError("Include all three Fee Breakup lines for each course purchase.")
+
+
 @billing_bp.route("/invoice/new", methods=["GET", "POST"])
 @login_required
 @_billing_access(resource='students', parameter='student_id', branch_form='invoice_branch_id')
@@ -5363,6 +5431,8 @@ def invoice_new():
             subtotal = 0.0
             discount_amount = 0.0
             total_amount = 0.0
+            fee_options = fee_components.invoice_options(cur, current_inst)
+            component_counts = {}
 
             selected_admissions = request.form.getlist('item_admission_id[]')
             for i in range(len(item_course_ids)):
@@ -5385,6 +5455,7 @@ def invoice_new():
                 qty = float(qty_raw or 0)
                 rate = float(rate_raw or 0)
                 row_discount = float(discount_raw or 0)
+                _validate_invoice_fee_line(fee_options, component_counts, course_id, description, qty, rate, row_discount)
 
                 if qty <= 0:
                     flash(f"Quantity must be greater than 0 in item row {i + 1}.", "danger")
@@ -5418,6 +5489,7 @@ def invoice_new():
                     "line_total": line_total
                 })
 
+            _validate_invoice_fee_groups(component_counts)
             if not invoice_items_to_save:
                 flash("Please enter at least one valid bill item.", "danger")
                 return redirect(url_for("billing.invoice_new"))
@@ -5606,7 +5678,6 @@ def invoice_new():
             if ledger.available(conn):
                 from services import admissions
                 posted_items = cur.execute('SELECT id,course_id FROM invoice_items WHERE invoice_id=? ORDER BY id',(invoice_id,)).fetchall()
-                submitted = request.form.getlist('item_admission_id[]')
                 created = {}
                 new_purchase = request.form.get('admission_mode') == 'new'
                 for idx, posted in enumerate(posted_items):
@@ -5624,9 +5695,8 @@ def invoice_new():
                 ledger.snapshot_invoice(conn,current_inst,invoice_id)
 
             # Provision program access based on courses in the invoice
-            for item in invoice_items_to_save:
-                if item.get("course_id"):
-                    _provision_program_access_for_course(cur, student_id, item["course_id"])
+            for course_id in dict.fromkeys(item["course_id"] for item in invoice_items_to_save):
+                _provision_program_access_for_course(cur, student_id, course_id)
 
             # Reset student status to active because of new invoice/enrolled course
             cur.execute(
@@ -5705,6 +5775,7 @@ def invoice_new():
         ORDER BY course_name ASC
     """, (current_inst,))
     courses = cur.fetchall()
+    fee_options = fee_components.invoice_options(cur, current_inst)
     admission_branches = load_booking_branches(conn, current_inst, g.billing_actor)
 
     conn.close()
@@ -5733,6 +5804,7 @@ def invoice_new():
         "billing/invoice_form_modern.html",
         students=students_dict,
         courses=courses_dict,
+        course_fee_components={key: list(components.values()) for key, components in fee_options.items()},
         admission_branches=admission_branches,
         today=today,
         mode="create",
@@ -5806,10 +5878,12 @@ def invoice_edit(invoice_id):
             courses.course_name
         FROM invoice_items
         LEFT JOIN courses
-            ON invoice_items.course_id = courses.id
+            ON invoice_items.course_id = courses.id AND courses.institute_id = ?
         WHERE invoice_items.invoice_id = ?
-    """, (invoice_id,))
+        ORDER BY invoice_items.id
+    """, (invoice["institute_id"], invoice_id))
     items = cur.fetchall()
+    fee_options = fee_components.invoice_options(cur, invoice["institute_id"])
 
     # Fetch installment plans
     cur.execute("""
@@ -5859,6 +5933,8 @@ def invoice_edit(invoice_id):
             subtotal = 0.0
             discount_amount = 0.0
             total_amount = 0.0
+            component_counts = {}
+            historical = {(item["course_id"], item["description"], float(item["unit_price"])) for item in items}
 
             for i in range(len(item_course_ids)):
                 course_id_raw = (item_course_ids[i] or "").strip()
@@ -5880,6 +5956,9 @@ def invoice_edit(invoice_id):
                 qty = float(qty_raw or 0)
                 rate = float(rate_raw or 0)
                 row_discount = float(discount_raw or 0)
+                _validate_invoice_fee_line(
+                    fee_options, component_counts, course_id, description, qty, rate, row_discount, historical,
+                )
 
                 if qty <= 0:
                     conn.close()
@@ -5914,6 +5993,7 @@ def invoice_edit(invoice_id):
                     "line_total": line_total
                 })
 
+            _validate_invoice_fee_groups(component_counts)
             if not invoice_items_to_save:
                 conn.close()
                 flash("Please enter at least one valid bill item.", "danger")
@@ -6080,9 +6160,8 @@ def invoice_edit(invoice_id):
                     remaining_payment = 0
 
             # Provision program access based on updated courses in the invoice
-            for item in invoice_items_to_save:
-                if item.get("course_id"):
-                    _provision_program_access_for_course(cur, student_id_form, item["course_id"])
+            for course_id in dict.fromkeys(item["course_id"] for item in invoice_items_to_save):
+                _provision_program_access_for_course(cur, student_id_form, course_id)
 
             conn.commit()
             conn.close()
@@ -6130,9 +6209,9 @@ def invoice_edit(invoice_id):
     cur.execute("""
         SELECT *
         FROM courses
-        WHERE is_active = 1
+        WHERE is_active = 1 AND institute_id = ?
         ORDER BY course_name ASC
-    """)
+    """, (invoice["institute_id"],))
     courses = cur.fetchall()
 
     # Fetch students for dropdown
@@ -6156,6 +6235,11 @@ def invoice_edit(invoice_id):
             return row if isinstance(row, dict) else str(row)
 
     items_dict = [row_to_dict(item) for item in (items or [])]
+    for item in items_dict:
+        _, key, allow_discount = fee_components.split_description(item["description"])
+        component = fee_options.get(item["course_id"], {}).get(key)
+        item["component_key"] = key
+        item["allow_discount"] = allow_discount and (not component or component["allow_discount"])
     installments_dict = [row_to_dict(inst) for inst in (installments or [])]
     courses_dict = [row_to_dict(course) for course in (courses or [])]
     students_dict = [row_to_dict(student) for student in (students or [])]
@@ -6167,6 +6251,7 @@ def invoice_edit(invoice_id):
         items=items_dict,
         installments=installments_dict,
         courses=courses_dict,
+        course_fee_components={key: list(components.values()) for key, components in fee_options.items()},
         students=students_dict,
         total_paid=total_paid,
         today=datetime.now().date().isoformat(),

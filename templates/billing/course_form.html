@@ -78,35 +78,54 @@
 
   <div class="course-form-card">
     <form method="post">
+      {% set values = request.form if request.method == 'POST' else course %}
 
       <div class="form-group">
         <label>Course Name</label>
-        <input type="text" name="course_name" required value="{{ course.course_name if course else '' }}">
+        <input type="text" name="course_name" required value="{{ values.course_name if values else '' }}">
       </div>
 
       <div class="form-group">
         <label>Duration (text label)</label>
-        <input type="text" name="duration" value="{{ course.duration if course else '' }}" placeholder="Example: 45 Days or 60 Hours">
+        <input type="text" name="duration" value="{{ values.duration if values else '' }}" placeholder="Example: 45 Days or 60 Hours">
       </div>
 
       <div class="form-group">
         <label>Duration in Hours <span style="font-weight:400; color:#666;">(number — used for sorting)</span></label>
         <input type="number" name="duration_hours" min="1" max="9999"
-               value="{{ course.duration_hours if course and course.duration_hours else '' }}"
+               value="{{ values.duration_hours if values and values.duration_hours else '' }}"
                placeholder="e.g. 30">
       </div>
 
       <div class="form-group">
         <label>Course Fee</label>
-        <input type="number" step="0.01" name="fee" required value="{{ course.fee if course else '' }}">
+        <input type="number" step="0.01" name="fee" required value="{{ request.form.get('fee', course.fee if course else '') }}">
       </div>
+
+      <fieldset>
+        <legend>Fee Breakup</legend>
+        <p>Optional. Enter all three amounts to match the course fee, or leave every field blank.</p>
+        <div class="form-group">
+          <label for="fee_course_code">Course code</label>
+          <input id="fee_course_code" name="fee_course_code" maxlength="32"
+                 value="{{ request.form.get('fee_course_code', breakup[0].course_code or '' if breakup else '') }}">
+        </div>
+        {% for key, label, refundable in fee_components %}
+          <div class="form-group">
+            <label for="fee_{{ key }}">{{ label }}</label>
+            <input id="fee_{{ key }}" name="fee_{{ key }}" type="number" min="0" max="9999999999.99" step="0.01"
+                   value="{{ request.form.get('fee_' ~ key, fee_amounts.get(key, '')) }}">
+            <small>{{ 'Refundable · Discounts allowed' if refundable else 'Non-refundable · No discounts' }}</small>
+          </div>
+        {% endfor %}
+      </fieldset>
 
       <div class="form-group">
         <label>Domain / Subject Area</label>
         <select name="course_domain" class="form-control" style="padding:10px 12px; border:1px solid #ced4da; border-radius:6px; font-size:14px;">
           <option value="">— Select domain —</option>
           {% for d in course_domains %}
-            <option value="{{ d }}" {% if course and course.course_domain == d %}selected{% endif %}>{{ d }}</option>
+            <option value="{{ d }}" {% if values and values.course_domain == d %}selected{% endif %}>{{ d }}</option>
           {% endfor %}
         </select>
       </div>
@@ -116,14 +135,14 @@
         <select name="course_category" class="form-control" style="padding:10px 12px; border:1px solid #ced4da; border-radius:6px; font-size:14px;">
           <option value="">— Select category —</option>
           {% for cat in course_categories %}
-            <option value="{{ cat }}" {% if course and course.course_category == cat %}selected{% endif %}>{{ cat }}</option>
+            <option value="{{ cat }}" {% if values and values.course_category == cat %}selected{% endif %}>{{ cat }}</option>
           {% endfor %}
         </select>
       </div>
 
       <div class="form-group" style="flex-direction: row; align-items: center; gap: 12px;">
         <input type="checkbox" name="show_on_website" id="show_on_website" value="1"
-               {% if course and course.show_on_website %}checked{% endif %}
+               {% if values and values.show_on_website %}checked{% endif %}
                style="width:18px; height:18px; cursor:pointer; accent-color:#0d6efd;">
         <label for="show_on_website" style="margin:0; cursor:pointer; font-weight:600;">
           Show on public website
@@ -133,7 +152,7 @@
       <div class="form-group">
         <label>Course Detail Page Slug <span style="font-weight:400; color:#666;">(optional — links course card to a detail page)</span></label>
         <input type="text" name="course_slug"
-               value="{{ course.course_slug if course and course.course_slug else '' }}"
+               value="{{ values.course_slug if values and values.course_slug else '' }}"
                placeholder="e.g. dfa  →  website.com/courses/dfa"
                pattern="[a-zA-Z0-9_-]*" maxlength="60"
                style="font-family: monospace;">
