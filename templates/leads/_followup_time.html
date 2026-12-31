@@ -1,0 +1,19 @@
+{% if followup_slots %}
+  <div class="row g-2 mt-1" data-followup-time>
+    <div class="col-12 col-sm-6">
+      <label class="form-label" for="{{ time_prefix }}Slot">Time slot</label>
+      <select class="form-select" name="next_followup_time" id="{{ time_prefix }}Slot">
+        <option value="">No slot</option>
+        {% for value, label in followup_slots.items() %}
+          <option value="{{ value }}" {% if selected_time == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-12 col-sm-6">
+      <label class="form-label" for="{{ time_prefix }}Exact">Exact time (IST)</label>
+      <input class="form-control" type="time" name="next_followup_exact" id="{{ time_prefix }}Exact"
+             value="{{ selected_time if selected_time and selected_time not in followup_slots else '' }}">
+    </div>
+    <div class="col-12 form-text mt-1">Optional. An exact time takes precedence over a slot.</div>
+  </div>
+{% endif %}

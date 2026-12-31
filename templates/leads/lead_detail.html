@@ -177,7 +177,7 @@
     <span class="badge {% if lead.temperature == 'Hot' %}bg-danger{% elif lead.temperature == 'Warm' %}bg-warning text-dark{% elif lead.temperature == 'Cold' %}bg-primary{% elif lead.temperature == 'Converted' %}bg-success{% else %}bg-secondary{% endif %}">{{ lead.temperature or 'Cold' }}</span>
     <span class="badge bg-dark">Score {{ lead.lead_score }}</span>
     <span class="badge bg-white text-dark">Last: {{ lead.last_contact_date or '-' }}</span>
-    <span class="badge bg-white text-dark">Next: {{ lead.next_followup_date or '-' }}</span>
+    <span class="badge bg-white text-dark">Next: {{ lead.next_followup_date or '-' }}{% if lead.next_followup_date and lead.next_followup_time %} · {{ lead.next_followup_time | followup_time_label }}{% endif %}</span>
     <span class="badge bg-info text-dark">Action: {{ lead.next_action or '-' }}</span>
     {% if lead.parent_discussion_status %}
       <span class="badge bg-warning text-dark">Parent: {{ lead.parent_discussion_status }}</span>
@@ -273,11 +273,15 @@
           {% endfor %}
         </select>
       </div>
+      {% if not is_admin %}
       <div class="mb-2">
         <label class="form-label mb-1" style="font-size:13px;">Note <span class="text-muted">(optional)</span></label>
         <textarea class="form-control form-control-sm" name="lost_note" rows="2"
                   placeholder="Any additional notes about why the lead was lost…"></textarea>
       </div>
+      {% else %}
+      <div class="form-text mb-2">Add any closing notes in the lead’s follow-up timeline.</div>
+      {% endif %}
       <button class="btn btn-warning btn-sm" type="submit">Mark as Lost</button>
     </form>
   </div>
@@ -380,7 +384,7 @@
         {% if lead.next_followup_date %}
         <div class="info-row">
           <span class="ir-label">Next Follow-up</span>
-          <span class="ir-value text-primary fw-semibold">{{ lead.next_followup_date }}</span>
+          <span class="ir-value text-primary fw-semibold">{{ lead.next_followup_date }}{% if lead.next_followup_time %} · {{ lead.next_followup_time | followup_time_label }}{% endif %}</span>
         </div>
         {% endif %}
         {% if lead.status == 'converted' and lead.conversion_date %}
@@ -397,7 +401,7 @@
         {% endif %}
         {% if lead.notes %}
         <div class="mt-2 pt-2" style="border-top:1px solid #f0f0f0; font-size:13px;">
-          <div class="text-muted mb-1" style="font-size:11px;">NOTES</div>
+          <div class="text-muted mb-1" style="font-size:11px;">INITIAL ENQUIRY NOTES</div>
           {{ lead.notes }}
         </div>
         {% endif %}
@@ -472,6 +476,9 @@
             {% if lead.stage not in terminal_stages %}
             <label class="form-label" for="detailNextDate">Next Follow-up Date</label>
             <input class="form-control form-control-sm" type="date" name="next_followup_date" id="detailNextDate" required>
+            {% set time_prefix = 'detailNext' %}
+            {% set selected_time = lead.next_followup_time or '' %}
+            {% include 'leads/_followup_time.html' %}
             {% endif %}
           </div>
           <div class="col-12">
@@ -502,7 +509,7 @@
             <div class="ti-title">{{ item.title }}</div>
             {% if item.note %}<div class="ti-note">{{ item.note }}</div>{% endif %}
             {% if item.next_followup_date %}
-              <div class="ti-next">Next: {{ item.next_followup_date | format_ist_datetime }}</div>
+              <div class="ti-next">Next: {{ item.next_followup_date | format_ist_datetime }}{% if item.next_followup_time %} · {{ item.next_followup_time | followup_time_label }}{% endif %}</div>
             {% endif %}
           </div>
           {% endfor %}

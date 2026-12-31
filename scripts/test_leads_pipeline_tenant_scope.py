@@ -18,13 +18,14 @@ def test_pipeline_data_and_counselors_are_tenant_scoped():
 
 def test_reassignment_rejects_foreign_tenant_users_and_leads():
     assert "WHERE id = ? AND institute_id = ?" in ROUTES
-    assert "WHERE id = ? AND institute_id = ?\n        \"\"\", (assigned_to_id, current_inst)" in ROUTES
+    assert "WHERE id = ? AND institute_id = ? AND is_active = 1" in ROUTES
+    assert '(assigned_to_id, lead_institute_id, lead["assigned_to_id"],' in ROUTES
     assert ROUTES.count("WHERE id = ? AND institute_id = ?") >= 3
 
 
 def test_lead_access_and_stage_updates_scope_in_sql():
     assert "SELECT * FROM leads WHERE id = ? AND institute_id = ?" in HELPERS
-    assert "WHERE id = ? AND institute_id = ? AND is_deleted = 0" in HELPERS
+    assert 'if not include_deleted:\n        query += " AND is_deleted = 0"' in HELPERS
     assert "FROM leads WHERE id = ? AND institute_id = ?" in SERVICES
     assert "WHERE id = ? AND institute_id = ?" in SERVICES
 

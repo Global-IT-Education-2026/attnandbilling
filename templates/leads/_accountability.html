@@ -1,0 +1,40 @@
+{% macro metric_links(metrics, owner=none) %}
+  <dl class="row row-cols-2 row-cols-md-3 row-cols-xl-5 g-2 mb-0">
+    {% for key, label in accountability.labels.items() %}
+      <div class="col text-break" style="min-width:0">
+        <dt class="small text-muted fw-normal">{{ label }}</dt>
+        <dd class="mb-0 fw-semibold">
+          {% if metrics[key] is not none %}
+            <a href="{{ url_for('leads.leads_list', accountability=key, accountability_user=owner) }}"
+               aria-label="{{ label }}: {{ metrics[key] }}{{ ' minutes' if key == 'response' else '' }}">
+              {{ metrics[key] }}{{ ' min' if key == 'response' else '' }}
+            </a>
+          {% else %}—{% endif %}
+        </dd>
+      </div>
+    {% endfor %}
+  </dl>
+{% endmacro %}
+
+{% if accountability %}
+  <section class="card mb-3">
+    <div class="card-header fw-semibold">{{ accountability_title }}</div>
+    <div class="card-body">
+      <p class="small text-muted mb-2">Live queue metrics (IST). Lead counts use the current owner. Calls and follow-ups use the person who logged them. Rescheduled 3+× counts active leads with at least three “Call Later” entries.</p>
+      {% if accountability.totals %}
+        {{ metric_links(accountability.totals) }}
+      {% endif %}
+      {% if accountability.users %}
+        <details {% if not accountability.totals %}open{% endif %}>
+          <summary class="fw-semibold small mt-2">By counselor</summary>
+          {% for id, name, metrics in accountability.users %}
+            <div class="border-top mt-2 pt-2">
+              <div class="fw-semibold small mb-1 text-break">{{ name }}</div>
+              {{ metric_links(metrics, id) }}
+            </div>
+          {% endfor %}
+        </details>
+      {% endif %}
+    </div>
+  </section>
+{% endif %}

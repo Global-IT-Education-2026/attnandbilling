@@ -155,7 +155,7 @@
               <div class="meta-line">Parent: {{ l.parent_discussion_status or '-' }}</div>
               <div class="meta-line">Visit: {{ l.visit_status or '-' }}</div>
               <div class="meta-line">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }}</div>
-              <div class="meta-line">Next: {{ l.next_followup_date or '-' }}</div>
+              <div class="meta-line">Next: {{ l.next_followup_date or '-' }}{% if l.next_followup_date and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
 
               <div class="d-flex gap-1 flex-wrap mt-2">
                 <span class="mini-badge {{ temp_class }}">{{ l.temperature }}</span>

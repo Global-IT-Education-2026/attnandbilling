@@ -185,6 +185,11 @@
       {% set date_input_id = 'captureNextDate' %}
       {% include 'leads/_date_shortcuts.html' %}
     </div>
+    <div class="col-md-4">
+      {% set time_prefix = 'captureNext' %}
+      {% set selected_time = (lead.next_followup_exact or lead.next_followup_time) if lead else '' %}
+      {% include 'leads/_followup_time.html' %}
+    </div>
     {% else %}
       <input type="hidden" name="last_contact_date" value="{{ lead.last_contact_date if lead and lead.last_contact_date else '' }}">
       <input type="hidden" name="next_followup_date" value="{{ lead.next_followup_date if lead and lead.next_followup_date else '' }}">
@@ -280,8 +285,10 @@
       </div>
 
       <div class="col-12">
-        <label class="form-label">Notes</label>
-        <textarea class="form-control" name="notes" rows="3">{{ (lead.notes if lead.notes is not none else "") if lead else '' }}</textarea>
+        {% set notes_locked = mode == 'edit' and session.get('role') != 'admin' %}
+        <label class="form-label" for="initialEnquiryNotes">Initial Enquiry Notes</label>
+        <textarea class="form-control" id="initialEnquiryNotes" {% if notes_locked %}readonly{% else %}name="notes"{% endif %} rows="3">{{ (lead.notes if lead.notes is not none else "") if lead else '' }}</textarea>
+        {% if notes_locked %}<div class="form-text">Add updates in the lead’s follow-up timeline.</div>{% endif %}
       </div>
     </div>
   </details>

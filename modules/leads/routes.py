@@ -23,6 +23,8 @@ def refresh_crm_access():
                        can_view_all_branches=bool(actor["can_view_all_branches"]))
 
 leads_bp.add_app_template_filter(lead_services.whatsapp_link)
+leads_bp.add_app_template_filter(lead_services.followup_time_label)
+leads_bp.add_app_template_filter(lead_services.activity_description)
 
 IST = lead_services.IST
 
@@ -536,6 +538,8 @@ def dashboard():
 
     # Team stats for admin
     team_stats = None
+    accountability = None
+    exceptions = []
     if role == "admin":
         team_stats = []
         current_inst = get_current_institute_id(default=1)
@@ -579,6 +583,9 @@ def dashboard():
                 })
 
         team_stats.sort(key=lambda x: x["rate"], reverse=True)
+        owner_now = datetime.now(IST)
+        accountability = lead_services.accountability_panel(conn, current_inst, owner_now)
+        exceptions = lead_services.lead_exceptions(conn, current_inst, owner_now)
 
     conn.close()
 
@@ -610,6 +617,8 @@ def dashboard():
         stage_breakdown=stage_breakdown,
         high_risk_leads=high_risk_leads_processed,
         team_stats=team_stats,
+        accountability=accountability,
+        exceptions=exceptions,
         is_admin=(role == "admin"),
         now=today,
         parent_pending_count=parent_pending_count,
@@ -662,6 +671,7 @@ def lead_create():
                 "SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name",
                 (get_current_institute_id(),),
             ).fetchall()
+            can_schedule_time = lead_services.has_followup_time(conn, "leads")
 
         lead_score = lead_services.compute_lead_score({
             "lead_source": lead_source,
@@ -689,6 +699,11 @@ def lead_create():
             validation_error = "WhatsApp must be a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
         elif not next_followup_date:
             validation_error = "Enter a valid next follow-up date."
+        try:
+            next_time = _submitted_followup_time() if can_schedule_time else None
+        except ValueError as error:
+            validation_error = validation_error or str(error)
+            next_time = None
         _date_error = _validate_last_contact_date(last_contact_date, today_ist_str)
         if not validation_error and _date_error:
             validation_error = _date_error
@@ -716,6 +731,7 @@ def lead_create():
                 mode="create",
                 same_as_phone=same_as_phone == "1" or (same_as_phone is None and whatsapp == phone),
                 date_shortcuts=_date_shortcuts(today_ist, 2),
+                followup_slots=lead_services.FOLLOWUP_SLOTS if can_schedule_time else {},
                 genders=GENDER_OPTIONS,
                 educations=EDUCATION_OPTIONS,
                 streams=STREAM_OPTIONS,
@@ -802,6 +818,9 @@ def lead_create():
         ))
 
         lead_id = cur.lastrowid
+        if next_time and lead_services.has_followup_time(conn, "leads"):
+            cur.execute("UPDATE leads SET next_followup_time = ? WHERE id = ? AND institute_id = ?",
+                        (next_time, lead_id, get_current_institute_id()))
         conn.commit()
         conn.close()
 
@@ -822,6 +841,7 @@ def lead_create():
     cur.execute("SELECT id, course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name",
                          (get_current_institute_id(),))
     active_courses = cur.fetchall()
+    can_schedule_time = lead_services.has_followup_time(conn, "leads")
     conn.close()
 
     return render_template(
@@ -830,6 +850,7 @@ def lead_create():
         mode="create",
         same_as_phone=True,
         date_shortcuts=_date_shortcuts(today_ist, 2),
+        followup_slots=lead_services.FOLLOWUP_SLOTS if can_schedule_time else {},
         genders=GENDER_OPTIONS,
         educations=EDUCATION_OPTIONS,
         streams=STREAM_OPTIONS,
@@ -949,6 +970,7 @@ def lead_detail(lead_id):
             "title": (f_dict.get("method") or "Follow-up") + (f" · {f_dict.get('outcome')}" if f_dict.get("outcome") else ""),
             "note": f_dict.get("note"),
             "next_followup_date": f_dict.get("next_followup_date"),
+            "next_followup_time": f_dict.get("next_followup_time"),
         })
 
     for a in activity_items:
@@ -958,7 +980,7 @@ def lead_detail(lead_id):
             "created_at": a_dict.get("created_at"),
             "actor": a_dict.get("user_full_name") or a_dict.get("user_username"),
             "title": a_dict.get("action_type") or "Activity",
-            "note": a_dict.get("description"),
+            "note": lead_services.activity_description(a_dict.get("description"), a_dict.get("action_type")),
             "next_followup_date": None,
         })
 
@@ -1002,11 +1024,13 @@ def lead_detail(lead_id):
     if lead_stage == "Lost" and lead.get("lost_reason"):
         alerts.append({"type": "danger", "text": f"Lost reason: {lead.get('lost_reason')}"})
 
+    can_schedule_time = _can_schedule_followup_time(conn)
     conn.close()
 
     return render_template(
         "leads/lead_detail.html",
         lead=lead,
+        followup_slots=lead_services.FOLLOWUP_SLOTS if can_schedule_time else {},
         all_users=all_users,
         followups=followups,
         timeline_items=timeline_items,
@@ -1023,6 +1047,32 @@ def lead_detail(lead_id):
 @leads_bp.route("/list")
 @login_required
 def leads_list():
+    metric = request.args.get("accountability")
+    if metric is not None:
+        if metric not in lead_services.ACCOUNTABILITY_LABELS:
+            abort(404)
+        institute_id = get_current_institute_id()
+        owner = request.args.get("accountability_user", type=int)
+        if "accountability_user" in request.args and owner is None:
+            abort(400)
+        with closing(get_conn()) as conn:
+            entries = lead_services.owner_accountability(conn, institute_id, datetime.now(IST))[metric]
+            values = {}
+            for actor_id, group in entries.items():
+                if owner is None or owner == actor_id:
+                    for lead_id, value in group:
+                        values[lead_id] = values.get(lead_id, 0) + value
+            rows = conn.execute("""
+                SELECT id, name, next_followup_date, is_deleted
+                FROM leads WHERE institute_id = ? ORDER BY created_at DESC
+            """, (institute_id,)).fetchall() if values else []
+        return render_template(
+            "leads/leads_list.html", owner_drilldown=metric,
+            drilldown_title=lead_services.ACCOUNTABILITY_LABELS[metric],
+            leads=[dict(row, metric_value=round(values[row["id"]], 1))
+                   for row in rows if row["id"] in values],
+        )
+
     conn = get_conn()
     cur = conn.cursor()
     today = datetime.now(IST).date()
@@ -1270,20 +1320,35 @@ def leads_list():
         visit_status_options=VISIT_STATUS_OPTIONS,
     )
 
-def _save_followup(conn, lead, stage, method, outcome, note, next_date):
+def _can_schedule_followup_time(conn):
+    return (lead_services.has_followup_time(conn, "leads")
+            and lead_services.has_followup_time(conn, "followups"))
+
+
+def _submitted_followup_time():
+    return lead_services.parse_followup_time(
+        request.form.get("next_followup_exact") or request.form.get("next_followup_time")
+    )
+
+
+def _save_followup(conn, lead, stage, method, outcome, note, next_date, next_time=None):
     """Save the queue update and its history together, if the lead is still current."""
     now = datetime.now().isoformat(timespec="seconds")
     cur = conn.cursor()
-    cur.execute("""
+    lead_has_time = "next_followup_time" in lead
+    history_has_time = lead_services.has_followup_time(conn, "followups")
+    time_assignment = ", next_followup_time = ?" if lead_has_time else ""
+    cur.execute(f"""
         UPDATE leads
         SET last_contact_date = ?, followup_count = COALESCE(followup_count, 0) + 1,
-            next_followup_date = ?, stage = ?, updated_at = ?
+            next_followup_date = ?, stage = ?, updated_at = ? {time_assignment}
         WHERE id = ? AND institute_id = ? AND is_deleted = 0
           AND COALESCE(stage, '') = ? AND COALESCE(status, '') = ?
           AND COALESCE(followup_count, 0) = ?
           AND (? = 'admin' OR assigned_to_id = ?)
     """, (
-        _today_ist_date_str(), next_date, stage, now, lead["id"], lead["institute_id"],
+        _today_ist_date_str(), next_date, stage, now,
+        *((next_time,) if lead_has_time else ()), lead["id"], lead["institute_id"],
         lead["stage"] or "", lead["status"] or "", lead["followup_count"] or 0,
         session.get("role"), session.get("user_id"),
     ))
@@ -1291,15 +1356,21 @@ def _save_followup(conn, lead, stage, method, outcome, note, next_date):
         conn.rollback()
         return False
 
-    cur.execute("""
+    time_column = ", next_followup_time" if history_has_time else ""
+    time_value = ", ?" if history_has_time else ""
+    cur.execute(f"""
         INSERT INTO followups (
             institute_id, lead_id, user_id, method, outcome, note, next_followup_date, created_at
+            {time_column}
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ? {time_value})
     """, (
         lead["institute_id"], lead["id"], session.get("user_id"),
-        method, outcome, note, next_date, now,
+        method, outcome, note, next_date, now, *((next_time,) if history_has_time else ()),
     ))
+    if lead_services.stage_rolled_back(lead["stage"], stage):
+        actor = require_actor(conn, lead["institute_id"])
+        lead_services.log_lead_changes(conn, lead, actor, "stage_changed", {"stage": stage})
     conn.commit()
     return True
 
@@ -1326,7 +1397,12 @@ def followup_add(lead_id):
         elif not next_dt:
             flash("Enter a valid next follow-up date for an active lead.", "danger")
             return redirect(detail_url + "#followup-form")
-        if not _save_followup(conn, lead, new_stage, method, outcome, note, next_dt):
+        try:
+            next_time = _submitted_followup_time() if next_dt and _can_schedule_followup_time(conn) else None
+        except ValueError as error:
+            flash(str(error), "danger")
+            return redirect(detail_url + "#followup-form")
+        if not _save_followup(conn, lead, new_stage, method, outcome, note, next_dt, next_time):
             flash("The lead changed while you were saving. Reload and try again.", "danger")
             return redirect(detail_url + "#followup-form")
 
@@ -1348,7 +1424,9 @@ def lead_edit(lead_id):
     conn = get_conn()
     cur = conn.cursor()
 
-    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
+    lead, access_error = get_lead_or_404_with_access(
+        conn, lead_id, session, for_update=request.method == "POST",
+    )
     if access_error == "not_found":
         conn.close()
         flash("Lead not found.", "danger")
@@ -1361,6 +1439,11 @@ def lead_edit(lead_id):
     can_select_branch, session_branch_id = _get_branch_form_access()
 
     if request.method == "POST":
+        actor = require_actor(conn, lead["institute_id"])
+        is_admin = actor["role"] == "admin"
+        if not is_admin and "notes" in request.form and request.form["notes"] != (lead["notes"] or ""):
+            conn.close()
+            abort(403, description="Only administrators can edit initial enquiry notes.")
         name = request.form.get("name", "").strip()
         phone = request.form.get("phone", "").strip()
         whatsapp = request.form.get("whatsapp", "").strip() or None
@@ -1381,7 +1464,9 @@ def lead_edit(lead_id):
         visit_status = request.form.get("visit_status", "Not Visited").strip() or "Not Visited"
 
         stage = request.form.get("stage", lead["stage"]).strip() or lead["stage"]
-        notes = request.form.get("notes", "").strip() or None
+        notes = lead["notes"]
+        if is_admin and "notes" in request.form:
+            notes = request.form["notes"].strip() or None
 
         try:
             branch_id = _validate_lead_branch(
@@ -1474,98 +1559,34 @@ def lead_edit(lead_id):
                 editable_stages=lead_services.EDITABLE_STAGES,
             )
 
-        now = datetime.now().isoformat(timespec="seconds")
-
-        cur.execute("""
-            UPDATE leads
-            SET name = ?,
-                phone = ?,
-                whatsapp = ?,
-                gender = ?,
-                age = ?,
-                education_status = ?,
-                stream = ?,
-                institute_name = ?,
-                career_goal = ?,
-                interested_courses = ?,
-                lead_source = ?,
-                decision_maker = ?,
-                branch_id = ?,
-                parent_discussion_status = ?,
-                visit_status = ?,
-                lead_location = ?,
-                start_timeframe = ?,
-                stage = ?,
-                notes = ?,
-                last_contact_date = ?,
-                next_followup_date = ?,
-                lead_score = ?,
-                status = ?,
-                updated_at = ?
-            WHERE id = ? AND institute_id = ?
-        """, (
-            name,
-            phone,
-            whatsapp,
-            gender,
-            age,
-            education_status,
-            stream,
-            institute_name,
-            career_goal,
-            interested_courses,
-            lead_source,
-            decision_maker,
-            branch_id,
-            parent_discussion_status,
-            visit_status,
-            lead_location,
-            start_timeframe,
-            stage,
-            notes,
-            last_contact_date,
-            next_followup_date,
-            lead_score,
-            status,
-            now,
-            lead_id,
-            lead["institute_id"],
-        ))
-
-        conn.commit()
-        conn.close()
-
-        field_changes = []
-        if str(lead.get("parent_discussion_status") or "") != str(parent_discussion_status or ""):
-            field_changes.append(
-                f"Parent discussion status changed from {lead.get('parent_discussion_status') or 'None'} to {parent_discussion_status or 'None'}"
-            )
-        if str(lead.get("visit_status") or "") != str(visit_status or ""):
-            field_changes.append(
-                f"Visit status changed from {lead.get('visit_status') or 'None'} to {visit_status or 'None'}"
-            )
-        old_branch = _to_int_or_none(lead.get("branch_id"))
-        if old_branch != branch_id:
-            field_changes.append(f"Lead branch changed from {old_branch or 'None'} to {branch_id or 'None'}")
-
-        log_activity(
-            user_id=session.get("user_id"),
-            branch_id=session.get("branch_id"),
-            action_type="lead_edited",
-            module_name="leads",
-            record_id=lead_id,
-            description=f"Lead updated: {name} - Current Stage: {stage}"
+        changes = dict(
+            name=name, phone=phone, whatsapp=whatsapp, gender=gender, age=age,
+            education_status=education_status, stream=stream, institute_name=institute_name,
+            career_goal=career_goal, interested_courses=interested_courses, lead_source=lead_source,
+            decision_maker=decision_maker, branch_id=branch_id,
+            parent_discussion_status=parent_discussion_status, visit_status=visit_status,
+            lead_location=lead_location, start_timeframe=start_timeframe, stage=stage,
+            last_contact_date=last_contact_date, next_followup_date=next_followup_date,
+            lead_score=lead_score, status=status,
         )
+        if is_admin:
+            changes["notes"] = notes
+        if not next_followup_date and "next_followup_time" in lead:
+            changes["next_followup_time"] = None
 
-        for msg in field_changes:
-            log_activity(
-                user_id=session.get("user_id"),
-                branch_id=session.get("branch_id"),
-                action_type="lead_field_updated",
-                module_name="leads",
-                record_id=lead_id,
-                description=msg,
+        with closing(conn):
+            assignments = ", ".join(f"{field} = ?" for field in changes)
+            cur.execute(f"""
+                UPDATE leads SET {assignments}, updated_at = ?
+                WHERE id = ? AND institute_id = ?
+            """, (*changes.values(), datetime.now().isoformat(timespec="seconds"),
+                  lead_id, lead["institute_id"]))
+            lead_services.log_lead_changes(
+                conn, lead, actor, "lead_edited", changes,
+                allowed_values={"parent_discussion_status": PARENT_DISCUSSION_STATUS_OPTIONS,
+                                "visit_status": VISIT_STATUS_OPTIONS},
             )
+            conn.commit()
 
         flash("Lead updated.", "success")
         return redirect(url_for("leads.lead_detail", lead_id=lead_id))
@@ -1649,7 +1670,7 @@ def lead_reassign(lead_id):
     conn = get_conn()
     cur = conn.cursor()
 
-    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
+    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session, for_update=True)
     if access_error == "not_found":
         conn.close()
         flash("Lead not found.", "danger")
@@ -1668,69 +1689,37 @@ def lead_reassign(lead_id):
         return redirect(url_for("leads.leads_list"))
     now = datetime.now().isoformat(timespec="seconds")
 
+    actor = require_actor(conn, lead_institute_id)
+    user = None
     if assigned_to_id:
-        # Verify user exists and is active
-        cur.execute("""
-            SELECT id, full_name, username, is_active
-            FROM users
-            WHERE id = ? AND institute_id = ?
-              AND (
-                  id = ?
-                  OR (
-                      role = 'staff'
-                      AND (? IS NULL OR branch_id = ?)
-                  )
-              )
-        """, (
-            assigned_to_id, lead_institute_id, lead["assigned_to_id"],
-            lead.get("branch_id"), lead.get("branch_id"),
-        ))
-        user = cur.fetchone()
-
-        if not user or user["is_active"] != 1:
+        # Keep the existing branch restriction on assignment targets.
+        user = cur.execute("""
+            SELECT id, full_name, username FROM users
+            WHERE id = ? AND institute_id = ? AND is_active = 1
+              AND (id = ? OR (role = 'staff' AND (? IS NULL OR branch_id = ?)))
+        """, (assigned_to_id, lead_institute_id, lead["assigned_to_id"],
+              lead.get("branch_id"), lead.get("branch_id"))).fetchone()
+        if not user:
             conn.close()
             flash("Invalid user selected.", "danger")
             return redirect(url_for("leads.lead_detail", lead_id=lead_id))
 
-        cur.execute("""
-            UPDATE leads
-            SET assigned_to_id = ?, updated_at = ?
-            WHERE id = ? AND institute_id = ?
-        """, (assigned_to_id, now, lead_id, lead_institute_id))
+    new_owner = user["id"] if user else None
+    with closing(conn):
+        if new_owner != lead["assigned_to_id"]:
+            cur.execute("""
+                UPDATE leads SET assigned_to_id = ?, updated_at = ?
+                WHERE id = ? AND institute_id = ?
+            """, (new_owner, now, lead_id, lead_institute_id))
+            lead_services.log_lead_changes(
+                conn, lead, actor, "lead_reassigned" if user else "lead_unassigned",
+                {"assigned_to_id": new_owner},
+            )
+            conn.commit()
 
-        conn.commit()
-        conn.close()
-
-        log_activity(
-            user_id=session.get("user_id"),
-            branch_id=session.get("branch_id"),
-            action_type="lead_reassigned",
-            module_name="leads",
-            record_id=lead_id,
-            description=f"Lead reassigned: {lead['name']} → {user['full_name'] or user['username']}"
-        )
-
+    if user:
         flash(f"Lead reassigned to {user['full_name'] or user['username']}.", "success")
-
     else:
-        cur.execute("""
-            UPDATE leads
-            SET assigned_to_id = NULL, updated_at = ?
-            WHERE id = ? AND institute_id = ?
-        """, (now, lead_id, lead_institute_id))
-
-        conn.commit()
-        conn.close()
-
-        log_activity(
-            user_id=session.get("user_id"),
-            branch_id=session.get("branch_id"),
-            action_type="lead_unassigned",
-            module_name="leads",
-            record_id=lead_id,
-            description=f"Lead unassigned: {lead['name']}"
-        )
-
         flash("Lead unassigned.", "info")
 
     return redirect(url_for("leads.lead_detail", lead_id=lead_id))
@@ -1809,7 +1798,8 @@ def followups_today():
         else:
             upcoming_items.append(lead)
 
-    completed_query = """
+    history_time_column = ("f.next_followup_time," if lead_services.has_followup_time(conn, "followups") else "")
+    completed_query = f"""
         SELECT
             f.id AS followup_id,
             f.lead_id,
@@ -1817,6 +1807,7 @@ def followups_today():
             f.outcome,
             f.note,
             f.next_followup_date AS followup_next_followup_date,
+            {history_time_column}
             f.created_at AS followup_created_at,
             l.name,
             l.phone,
@@ -1891,6 +1882,7 @@ def followups_today():
     else:
         all_users = []
 
+    can_schedule_time = _can_schedule_followup_time(conn)
     conn.close()
 
     tab_counts = {
@@ -1918,6 +1910,7 @@ def followups_today():
         today=today,
         tomorrow=tomorrow,
         date_shortcuts=_date_shortcuts(today_date, 3),
+        followup_slots=lead_services.FOLLOWUP_SLOTS if can_schedule_time else {},
         editable_stages=lead_services.EDITABLE_STAGES,
         all_users=all_users,
         selected_user_id=user_filter,
@@ -1959,7 +1952,7 @@ def followups_quick_complete():
         followup_note = (note + "\n" if note else "") + f"Next action: {next_action}"
 
     queue_url = url_for("leads.followups_today", tab=tab, user_id=selected_user_id or None)
-    if mode == "reschedule" and not outcome:
+    if mode == "reschedule":
         outcome = "Call Later"
 
     with closing(get_conn()) as conn:
@@ -1978,7 +1971,12 @@ def followups_quick_complete():
         if not next_dt:
             flash("Enter a valid next follow-up date for an active lead.", "danger")
             return redirect(queue_url)
-        if not _save_followup(conn, lead, new_stage, method, outcome or None, followup_note or None, next_dt):
+        try:
+            next_time = _submitted_followup_time() if _can_schedule_followup_time(conn) else None
+        except ValueError as error:
+            flash(str(error), "danger")
+            return redirect(queue_url)
+        if not _save_followup(conn, lead, new_stage, method, outcome or None, followup_note or None, next_dt, next_time):
             flash("The lead changed while you were saving. Reload and try again.", "danger")
             return redirect(queue_url)
 
@@ -2088,11 +2086,8 @@ def pipeline():
     )
 @leads_bp.route("/reports")
 @login_required
+@staff_feature_access(lambda: get_conn(), lambda: get_current_institute_id(), admin_only=True)
 def reports():
-    if session.get("role") != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("leads.dashboard"))
-
     conn = get_conn()
     cur = conn.cursor()
 
@@ -2406,6 +2401,9 @@ def reports():
 
         user_stats.sort(key=lambda x: x["conversion_rate"], reverse=True)
 
+    accountability = lead_services.accountability_panel(
+        conn, current_inst, datetime.now(IST), int(user_id_filter) if user_id_filter else None,
+    )
     conn.close()
 
     return render_template(
@@ -2432,7 +2430,8 @@ def reports():
         selected_user_id=user_id_filter if user_id_filter else None,
         date_from=date_from,
         date_to=date_to,
-        user_stats=user_stats
+        user_stats=user_stats,
+        accountability=accountability,
     )
 
 @leads_bp.route("/activity-log")
@@ -2597,6 +2596,10 @@ def deleted_leads():
         WHERE l.is_deleted = 1 AND l.institute_id = ?
     """
     params = [get_current_institute_id()]
+    record_id = request.args.get("lead_id", type=int)
+    if record_id is not None:
+        query += " AND l.id = ?"
+        params.append(record_id)
 
     if q:
         query += " AND (l.name LIKE ? OR l.phone LIKE ? OR l.whatsapp LIKE ?)"
@@ -2663,7 +2666,7 @@ def lead_mark_lost(lead_id):
     conn = get_conn()
     cur = conn.cursor()
 
-    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session)
+    lead, access_error = get_lead_or_404_with_access(conn, lead_id, session, for_update=True)
     if access_error == "not_found":
         conn.close()
         flash("Lead not found.", "danger")
@@ -2686,39 +2689,28 @@ def lead_mark_lost(lead_id):
         flash("Invalid lost reason selected.", "danger")
         return redirect(url_for("leads.lead_detail", lead_id=lead_id))
 
-    now = datetime.now().isoformat(timespec="seconds")
-    lost_status = lead_services.map_stage_to_status("Lost")
+    actor = require_actor(conn, lead["institute_id"])
+    if lost_note and actor["role"] == "admin":
+        conn.close()
+        flash("Save closing notes in the follow-up timeline before marking this lead lost.", "warning")
+        return redirect(url_for("leads.lead_detail", lead_id=lead_id) + "#followup-form")
+    changes = {"stage": "Lost", "status": "lost", "lost_reason": lost_reason,
+               "next_followup_date": None}
+    if "next_followup_time" in lead:
+        changes["next_followup_time"] = None
 
-    cur.execute("""
-        UPDATE leads
-        SET stage = ?,
-            status = ?,
-            lost_reason = ?,
-            next_followup_date = NULL,
-            updated_at = ?
-        WHERE id = ? AND institute_id = ?
-    """, (
-        "Lost",
-        lost_status,
-        lost_reason,
-        now,
-        lead_id,
-        lead["institute_id"],
-    ))
-
-    lead_services.log_lead_activity(
-        conn=conn,
-        lead_id=lead_id,
-        user_id=session.get("user_id"),
-        action_type="lead_lost",
-        description=(
-            f"Lead marked as lost: {lead['name']} - Reason: {lost_reason}"
-            + (f". Note: {lost_note}" if lost_note else "")
-        )
-    )
-
-    conn.commit()
-    conn.close()
+    with closing(conn):
+        assignments = ", ".join(f"{field} = ?" for field in changes)
+        cur.execute(f"""
+            UPDATE leads SET {assignments}, updated_at = ?
+            WHERE id = ? AND institute_id = ?
+        """, (*changes.values(), datetime.now().isoformat(timespec="seconds"),
+              lead_id, lead["institute_id"]))
+        lead_services.log_lead_changes(conn, lead, actor, "lead_marked_lost", changes,
+                                       allowed_values={"lost_reason": LOST_REASONS})
+        if lost_note:
+            lead_services.log_lead_activity(conn, lead_id, actor["id"], "lead_lost_note", lost_note)
+        conn.commit()
 
     flash("Lead marked as lost.", "warning")
     return redirect(url_for("leads.lead_detail", lead_id=lead_id))
