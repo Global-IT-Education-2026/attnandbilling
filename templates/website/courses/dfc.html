@@ -1,6 +1,6 @@
 {% extends "website/course_base.html" %}
 
-{% block title %}Digital Foundation Program — Global IT Education{% endblock %}
+{% block title %}Digital Foundation Program — {{ company.company_name }}{% endblock %}
 
 {% block head %}
 <style>
@@ -212,7 +212,6 @@
       box-shadow: var(--shadow);
     }
     .footer-box p { color: rgba(255,255,255,0.85); max-width: 720px; margin: 10px auto 18px; }
-    .contact-line { font-size: 18px; font-weight: 700; margin-top: 8px; }
     .muted { color: var(--muted); }
 
     @media (max-width: 900px) {
@@ -232,7 +231,7 @@
   <section class="hero">
     <div class="container">
       <div class="hero-card">
-        <div class="brand">GLOBAL IT EDUCATION • HOSKOTE</div>
+        <div class="brand">{{ company.company_name }}</div>
         <h1>Digital Foundation Program</h1>
         <p class="hero-sub">
           A <strong>monthly rolling program</strong> for beginners who want to build a strong digital base.
@@ -241,8 +240,7 @@
         </p>
 
         <div class="cta-row">
-          <a class="btn btn-primary" href="tel:9071717161">Call Now: 9071717161</a>
-          <a class="btn btn-secondary" href="https://wa.me/919071717161" target="_blank">WhatsApp for Admission</a>
+          {{ course_contact_links() }}
         </div>
 
         <div class="hero-stats">
@@ -388,8 +386,7 @@
           <li>Completion certificate provided</li>
         </ul>
         <div class="cta-row" style="margin-top:20px;">
-          <a class="btn btn-primary" href="tel:9071717161">Call Now</a>
-          <a class="btn btn-secondary" href="https://wa.me/919071717161" target="_blank">WhatsApp</a>
+          {{ course_contact_links() }}
         </div>
       </div>
     </div>
@@ -446,10 +443,8 @@
           Whether it's for jobs, studies, or daily life — these skills will help you every single day.
         </p>
         <div class="cta-row" style="justify-content:center;">
-          <a class="btn btn-primary" href="tel:9071717161">Call Now</a>
-          <a class="btn btn-secondary" href="https://wa.me/919071717161" target="_blank">Enquire on WhatsApp</a>
+          {{ course_contact_links() }}
         </div>
-        <div class="contact-line">Global IT Education, Hoskote • 9071717161</div>
       </div>
     </div>
   </section>

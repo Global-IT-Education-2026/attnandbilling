@@ -39,6 +39,7 @@
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-wrap: wrap;
     }
     .site-nav .nav-link {
       color: #475569;
@@ -65,10 +66,21 @@
   {% block head %}{% endblock %}
 </head>
 <body>
+{% set phone = company.phone|default('', true)|trim %}
+{% set has_contact = phone or company.email|default('', true)|trim or company.address|default('', true)|trim %}
+{% set website = company.website|public_website_url %}
+{% macro course_contact_links() %}
+  {% if phone %}<a class="btn btn-primary" href="tel:{{ phone }}">Call the Institute</a>{% endif %}
+  {% if website %}
+    <a class="btn btn-secondary" href="{{ website }}">Visit Our Website</a>
+  {% elif has_contact and not phone %}
+    <a class="btn btn-secondary" href="{{ url_for('website.home') }}#contact">Contact the Institute</a>
+  {% endif %}
+{% endmacro %}
 
 <nav class="site-nav">
   <div class="nav-inner">
-    <a href="/" class="nav-brand">
+    <a href="{{ url_for('website.home') }}" class="nav-brand">
       {% if company.logo_path or company.logo_filename %}
         <img src="{{ storage_url(company.logo_path) if company.logo_path else url_for('static', filename='images/company_logo/' ~ company.logo_filename) }}"
              alt="{{ company.company_short_name }}" height="36"
@@ -77,8 +89,9 @@
       {{ company.company_short_name or company.company_name }}
     </a>
     <div class="nav-links">
-      <a href="/#courses" class="nav-link">Courses</a>
-      <a href="/#enquire" class="nav-link">Contact</a>
+      {% if has_contact or website %}
+        <a href="{{ url_for('website.home') }}#contact" class="nav-link">Contact</a>
+      {% endif %}
       <a href="{{ url_for('certificates.verify_certificate') }}" class="nav-link" style="border: 1px solid #1d4ed8; color: #1d4ed8; margin-right: 4px;" target="_blank" rel="noopener">Verify Certificate</a>
       <a href="{{ url_for('students.login') }}" class="nav-login" target="_blank" rel="noopener">Student Login</a>
       <a href="{{ url_for('core.login') }}" class="nav-login" target="_blank" rel="noopener">Login</a>
