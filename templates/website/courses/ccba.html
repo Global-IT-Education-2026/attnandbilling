@@ -1,6 +1,6 @@
 {% extends "website/course_base.html" %}
 
-{% block title %}Basic Computer Skills + AI Productivity — Global IT Education{% endblock %}
+{% block title %}Basic Computer Skills + AI Productivity — {{ company.company_name }}{% endblock %}
 
 {% block head %}
 <style>
@@ -275,12 +275,6 @@
       margin: 10px auto 18px;
     }
 
-    .contact-line {
-      font-size: 18px;
-      font-weight: 700;
-      margin-top: 8px;
-    }
-
     .muted {
       color: var(--muted);
     }
@@ -317,7 +311,7 @@
   <section class="hero">
     <div class="container">
       <div class="hero-card">
-        <div class="brand">GLOBAL IT EDUCATION • HOSKOTE</div>
+        <div class="brand">{{ company.company_name }}</div>
         <h1>Give Your Child a Strong Start with Computer Skills + AI Learning</h1>
         <p class="hero-sub">
           A practical <strong>30-hour beginner course</strong> designed for students who want to learn computer basics,
@@ -325,8 +319,7 @@
         </p>
 
         <div class="cta-row">
-          <a class="btn btn-primary" href="tel:9071717161">Call Now: 9071717161</a>
-          <a class="btn btn-secondary" href="https://wa.me/919071717161" target="_blank">WhatsApp for Admission</a>
+          {{ course_contact_links() }}
         </div>
 
         <div class="hero-stats">
@@ -526,10 +519,8 @@
           learn smarter, and step into the future with practical digital skills.
         </p>
         <div class="cta-row" style="justify-content: center;">
-          <a class="btn btn-primary" href="tel:9071717161">Call Now</a>
-          <a class="btn btn-secondary" href="https://wa.me/919071717161" target="_blank">Enquire on WhatsApp</a>
+          {{ course_contact_links() }}
         </div>
-        <div class="contact-line">Global IT Education, Hoskote • 9071717161</div>
       </div>
     </div>
   </section>
