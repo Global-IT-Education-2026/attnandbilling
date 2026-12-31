@@ -1,5 +1,5 @@
-from services import finance_ledger as ledger
-from flask import Blueprint, render_template, request, redirect, url_for, jsonify, session, flash, send_file
+from services import finance_ledger as ledger, website_batches
+from flask import Blueprint, current_app, render_template, request, redirect, url_for, jsonify, session, flash, send_file
 from datetime import datetime, timedelta, timezone
 from io import BytesIO, StringIO
 import csv
@@ -479,6 +479,7 @@ def list_batches():
             'attendance/batch_list.html',
             batches=batches,
             syllabus_progress=syllabus_progress,
+            website_batch_ids=website_batches.visible_batch_ids(conn, current_inst) or set(),
             branches=branches,
             status_filter=status_filter,
             branch_filter=branch_filter,
@@ -503,7 +504,7 @@ def create_batch():
         # Get user info
         current_inst = get_current_institute_id(default=1)
         cur.execute(
-            "SELECT id, branch_id, can_view_all_branches FROM users WHERE id = ? AND institute_id = ?",
+            "SELECT id, branch_id, can_view_all_branches FROM users WHERE id = ? AND institute_id = ? AND is_active = 1",
             (user_id, current_inst),
         )
         user = cur.fetchone()
@@ -592,6 +593,21 @@ def create_batch():
                 ))
                 
                 batch_id = cur.lastrowid
+                if request.form.get('show_on_website') == '1':
+                    try:
+                        if not website_batches.set_visibility(
+                            conn, current_inst, batch_id, int(branch_id), user_id, True
+                        ):
+                            flash('Choose an institute course before enabling website visibility.', 'warning')
+                    except website_batches.VisibilityUnavailable:
+                        flash('Batch saved with website visibility off. The website migration is pending.', 'warning')
+                    except Exception:
+                        conn.rollback()
+                        current_app.logger.warning('Website visibility could not be saved during batch creation.')
+                        return render_template(
+                            'attendance/batch_form.html', error='Could not save website visibility.',
+                            courses=[], trainers=[], branches=[], user=user,
+                        ), 503
                 conn.commit()
                 
                 log_activity(user_id, int(branch_id), 'CREATE', 'attendance', batch_id, 
@@ -637,7 +653,8 @@ def create_batch():
         return render_template('attendance/batch_form.html',
                              batch=None, courses=courses, trainers=trainers, 
                              branches=branches, inst_opening=inst_opening,
-                             inst_closing=inst_closing, user=user)
+                             inst_closing=inst_closing, user=user,
+                             website_visibility_available=website_batches.visibility_available(conn))
     
     finally:
         conn.close()
@@ -823,6 +840,57 @@ def move_student(batch_id):
         conn.close()
 
 
+def _batch_edit_access(conn, institute_id, user_id, batch_id):
+    user = conn.execute(
+        """SELECT id, branch_id, can_view_all_branches, role FROM users
+           WHERE id = ? AND institute_id = ? AND is_active = 1""",
+        (user_id, institute_id),
+    ).fetchone()
+    if not user:
+        return None, None
+    batch = conn.execute("""
+        SELECT id, batch_name, course_id, branch_id, start_date, end_date,
+               start_time, end_time, trainer_id, status
+        FROM batches
+        WHERE id = ? AND branch_id IN (SELECT id FROM branches WHERE institute_id = ?)
+    """, (batch_id, institute_id)).fetchone()
+    if batch and (user['can_view_all_branches'] or batch['branch_id'] == user['branch_id']):
+        return user, batch
+    return user, None
+
+
+@attendance_bp.post('/batches/<int:batch_id>/website-visibility')
+@login_required
+def update_batch_website_visibility(batch_id):
+    """Save website metadata independently of updates to the batch."""
+    institute_id = get_current_institute_id(default=1)
+    user_id = session.get('user_id')
+    conn = get_conn()
+    try:
+        ledger.begin(conn)
+        user, batch = _batch_edit_access(conn, institute_id, user_id, batch_id)
+        if not user:
+            return redirect(url_for('core.login'))
+        if not batch:
+            return redirect(url_for('attendance.list_batches'))
+        if website_batches.set_visibility(
+            conn, institute_id, batch_id, batch['branch_id'], user_id,
+            request.form.get('show_on_website') == '1',
+        ):
+            conn.commit()
+            flash('Website visibility saved.', 'success')
+        else:
+            flash('Choose an institute course before enabling website visibility.', 'warning')
+    except website_batches.VisibilityUnavailable:
+        flash('Website visibility is unavailable until the website migration is applied.', 'warning')
+    except Exception:
+        current_app.logger.warning('Website batch visibility could not be saved.')
+        flash('Could not save website visibility.', 'danger')
+    finally:
+        conn.close()
+    return redirect(url_for('attendance.edit_batch', batch_id=batch_id))
+
+
 @attendance_bp.route('/batches/<int:batch_id>/edit', methods=['GET', 'POST'])
 @login_required
 def edit_batch(batch_id):
@@ -833,31 +901,17 @@ def edit_batch(batch_id):
     
     try:
         current_inst = get_current_institute_id(default=1)
-        # Get user info
-        cur.execute(
-            "SELECT id, branch_id, can_view_all_branches, role FROM users WHERE id = ? AND institute_id = ?",
-            (user_id, current_inst),
-        )
-        user = cur.fetchone()
+        user, batch = _batch_edit_access(conn, current_inst, user_id, batch_id)
         if not user:
             return redirect(url_for('core.login'))
-        can_edit_start_date = str(user['role'] or '').lower() == 'admin'
-        
-        # Get batch
-        cur.execute("""
-            SELECT id, batch_name, course_id, branch_id, start_date, end_date,
-                   start_time, end_time, trainer_id, status
-            FROM batches
-            WHERE id = ? AND branch_id IN (SELECT id FROM branches WHERE institute_id = ?)
-        """, (batch_id, current_inst))
-        
-        batch = cur.fetchone()
         if not batch:
             return redirect(url_for('attendance.list_batches'))
-        
-        # Check branch access
-        if not user['can_view_all_branches'] and batch['branch_id'] != user['branch_id']:
-            return redirect(url_for('attendance.list_batches'))
+        can_edit_start_date = str(user['role'] or '').lower() == 'admin'
+        website_batch_ids = website_batches.visible_batch_ids(conn, current_inst, batch_id)
+        website_visibility = {
+            'website_visibility_available': website_batch_ids is not None,
+            'show_on_website': bool(website_batch_ids),
+        }
 
         def edit_course_options():
             return cur.execute(
@@ -894,7 +948,7 @@ def edit_batch(batch_id):
                 return render_template('attendance/batch_form.html', batch=batch,
                                        error=msg, courses=_courses, trainers=_trainers,
                                        branches=_branches, user=user, edit=True,
-                                       can_edit_start_date=can_edit_start_date), 400
+                                       can_edit_start_date=can_edit_start_date, **website_visibility), 400
             
             # Validate
             if not batch_name:
@@ -976,7 +1030,7 @@ def edit_batch(batch_id):
                              batch=batch, courses=courses, trainers=trainers,
                              branches=branches, inst_opening=inst_opening,
                              inst_closing=inst_closing, edit=True, user=user,
-                             can_edit_start_date=can_edit_start_date)
+                             can_edit_start_date=can_edit_start_date, **website_visibility)
     
     finally:
         conn.close()

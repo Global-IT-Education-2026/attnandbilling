@@ -142,7 +142,7 @@
   {% endif %}
 
   <div class="form-card">
-    <form method="POST" novalidate>
+    <form id="batch-form" method="POST" novalidate>
       <!-- Basic Information -->
       <div class="form-section">
         <div class="form-section-title">📋 Basic Information</div>
@@ -365,6 +365,17 @@
       </div>
       {% endif %}
 
+      {% if not edit %}
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="show_on_website"
+               name="show_on_website" value="1" {% if not website_visibility_available %}disabled{% endif %}>
+        <label class="form-check-label" for="show_on_website">Show on website</label>
+      </div>
+      {% if not website_visibility_available and not error %}
+        <div class="form-helper">Website visibility is currently unavailable.</div>
+      {% endif %}
+      {% endif %}
+
       <!-- Form Actions -->
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">
@@ -377,6 +388,27 @@
       </div>
     </form>
   </div>
+
+  {% if edit %}
+  <form class="form-card mt-3" method="POST"
+        action="{{ url_for('attendance.update_batch_website_visibility', batch_id=batch.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-check">
+      <input class="form-check-input" type="checkbox" id="show_on_website"
+             name="show_on_website" value="1" {% if show_on_website %}checked{% endif %}
+             {% if not website_visibility_available or not batch.course_id %}disabled{% endif %}>
+      <label class="form-check-label" for="show_on_website">Show on website</label>
+    </div>
+    {% if not website_visibility_available %}
+      <div class="form-helper">Website visibility is currently unavailable.</div>
+    {% elif not batch.course_id %}
+      <div class="form-helper">Assign a course to enable website visibility.</div>
+    {% else %}
+      <div class="form-helper">Only active batches with a valid current or upcoming schedule are published.</div>
+      <button type="submit" class="btn btn-outline-primary mt-2">Save website visibility</button>
+    {% endif %}
+  </form>
+  {% endif %}
 
 </div>
 
@@ -518,7 +550,7 @@
     const startTime = document.getElementById('start_time').value;
     const endTime = document.getElementById('end_time').value;
     const valAlert = document.getElementById('time_validation_alert');
-    const submitBtn = document.querySelector('button[type="submit"]');
+    const submitBtn = document.querySelector('#batch-form button[type="submit"]');
 
     let errors = [];
 
@@ -554,7 +586,7 @@
   }
 
   // Form validation on submit
-  document.querySelector('form').addEventListener('submit', function(e) {
+  document.getElementById('batch-form').addEventListener('submit', function(e) {
     validateOperatingHours();
     if (!this.checkValidity()) {
       e.preventDefault();

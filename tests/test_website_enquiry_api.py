@@ -43,24 +43,25 @@ def database(request, tmp_path):
             return conn
 
     with closing(connect()) as conn:
-        conn.execute('CREATE TABLE institutes (id BIGINT PRIMARY KEY)')
-        conn.execute('CREATE TABLE users (id INT PRIMARY KEY, institute_id BIGINT NOT NULL, is_active INT NOT NULL)')
-        conn.execute("""CREATE TABLE institute_memberships (
-            institute_id BIGINT NOT NULL, user_id INT NOT NULL, membership_role VARCHAR(40) NOT NULL,
-            is_active INT NOT NULL, PRIMARY KEY (institute_id, user_id)
-        )""")
-        lead_id = 'INT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY'
-        conn.execute(f"""CREATE TABLE leads (id {lead_id}, institute_id INT NOT NULL,
-            name VARCHAR(120), phone VARCHAR(255), email VARCHAR(255), interested_courses VARCHAR(255),
-            lead_source VARCHAR(40), stage VARCHAR(40), status VARCHAR(40), notes TEXT,
-            assigned_to_id INT, next_followup_date VARCHAR(10), created_at VARCHAR(40), updated_at VARCHAR(40))""")
-        if mysql:
-            migration = Path('migrations/20261230_website_enquiry_intake.sql').read_text(encoding='utf-8')
-            sql = '\n'.join(line for line in migration.splitlines() if not line.startswith('--'))
-            for statement in sql.split(';'):
-                if statement.strip():
-                    conn.execute(statement)
-        else:
+        with closing(getattr(conn, '_conn', conn).cursor()) as schema:
+            schema.execute('CREATE TABLE institutes (id BIGINT PRIMARY KEY)')
+            schema.execute('CREATE TABLE users (id INT PRIMARY KEY, institute_id BIGINT NOT NULL, is_active INT NOT NULL)')
+            schema.execute("""CREATE TABLE institute_memberships (
+                institute_id BIGINT NOT NULL, user_id INT NOT NULL, membership_role VARCHAR(40) NOT NULL,
+                is_active INT NOT NULL, PRIMARY KEY (institute_id, user_id)
+            )""")
+            lead_id = 'INT AUTO_INCREMENT PRIMARY KEY' if mysql else 'INTEGER PRIMARY KEY'
+            schema.execute(f"""CREATE TABLE leads (id {lead_id}, institute_id INT NOT NULL,
+                name VARCHAR(120), phone VARCHAR(255), email VARCHAR(255), interested_courses VARCHAR(255),
+                lead_source VARCHAR(40), stage VARCHAR(40), status VARCHAR(40), notes TEXT,
+                assigned_to_id INT, next_followup_date VARCHAR(10), created_at VARCHAR(40), updated_at VARCHAR(40))""")
+            if mysql:
+                migration = Path('migrations/20261230_website_enquiry_intake.sql').read_text(encoding='utf-8')
+                sql = '\n'.join(line for line in migration.splitlines() if not line.startswith('--'))
+                for statement in sql.split(';'):
+                    if statement.strip():
+                        schema.execute(statement)
+        if not mysql:
             intake.init_sqlite_schema(conn)
             intake.init_sqlite_schema(conn)
         conn.execute('INSERT INTO institutes VALUES (7),(8),(9)')
