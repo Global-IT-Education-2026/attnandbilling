@@ -333,6 +333,9 @@
             {{ batch.batch_name }}
             <span class="live-badge d-none">● LIVE</span>
           </div>
+          {% if batch.id in website_batch_ids|default([]) %}
+          <span class="badge text-bg-info" title="Show on website enabled">Website</span>
+          {% endif %}
           <span class="status-badge {{ batch.status }}" style="flex-shrink:0; font-size:11px; padding:3px 9px;">
             {% if batch.status == 'active' %}✓ Active
             {% elif batch.status == 'completed' %}✓ Completed
@@ -414,6 +417,9 @@
             <span class="student-count">{{ batch.student_count }}</span>
           </td>
           <td>
+            {% if batch.id in website_batch_ids|default([]) %}
+            <span class="badge text-bg-info" title="Show on website enabled">Website</span>
+            {% endif %}
             <span class="status-badge {{ batch.status }}">
               {% if batch.status == 'active' %}
               ✓ Active
