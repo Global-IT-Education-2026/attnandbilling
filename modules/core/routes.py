@@ -1,6 +1,6 @@
 from services import finance_ledger as ledger
 from services.billing_scope import require_actor
-from modules.leads.services import followup_reminder_counts
+from modules.leads.services import followup_reminder_counts, website_enquiry_counts
 from werkzeug.exceptions import Forbidden
 from flask import Blueprint, abort, current_app, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -404,10 +404,12 @@ def dashboard():
     )
     pending_leave_count = cur.fetchone()["cnt"]
 
+    website_enquiries = website_enquiry_counts(conn)
     conn.close()
 
     return render_template(
         "core/dashboard_new.html",
+        website_enquiries=website_enquiries,
         today=today,
         current_month=current_month,
         # Revenue & Expenses
@@ -652,10 +654,12 @@ def _staff_dashboard(institute_id):
     )
     pending_leave_count = cur.fetchone()["cnt"]
 
+    website_enquiries = website_enquiry_counts(conn)
     conn.close()
 
     return render_template(
         "core/dashboard_staff.html",
+        website_enquiries=website_enquiries,
         today=today,
         current_month=current_month,
         my_batches=my_batches,
@@ -706,6 +710,7 @@ def sidebar_badges():
     today = datetime.now().date().isoformat()
 
     followups = {"overdue": 0, "due_today": 0}
+    website_enquiries = {"count": 0, "latest_id": 0, "oldest_minutes": 0}
     billing_count = 0
     attendance_count = 0
     lms_count = 0
@@ -721,6 +726,7 @@ def sidebar_badges():
             actor = None
         if actor:
             followups = followup_reminder_counts(conn, institute_id, actor, datetime.now(IST).date().isoformat())
+            website_enquiries = website_enquiry_counts(conn)
 
         # 2. Billing Badge: count of past due / today due installments
         if role == "admin" or can_view_all:
@@ -800,20 +806,23 @@ def sidebar_badges():
         )
         fee_reminders_count = cur.fetchone()["cnt"]
 
-    except Exception as e:
-        print(f"Error querying sidebar badges: {e}")
+    except Exception:
+        logger.warning("Could not query sidebar badges.")
     finally:
         conn.close()
 
-    return jsonify({
+    response = jsonify({
         "leads": followups["overdue"] + followups["due_today"],
         "followups": followups,
+        "website_enquiries": website_enquiries,
         "billing": billing_count,
         "attendance": attendance_count,
         "lms": lms_count,
         "profile_updates": profile_updates_count,
         "fee_reminders": fee_reminders_count,
     })
+    response.cache_control.no_store = True
+    return response
 
 
 

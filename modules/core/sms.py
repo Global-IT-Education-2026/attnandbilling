@@ -33,13 +33,14 @@ def normalize_sms_phone(phone_number: str) -> str:
     return f"+{digits}" if digits else ""
 
 
-def send_sms(phone_number: str, message_text: str) -> dict:
+def send_sms(phone_number: str, message_text: str, *, quiet: bool = False) -> dict:
     """
     Send an SMS via the SMS-Gate cloud relay.
 
     Args:
         phone_number: E.164 format, e.g. "+919071717162"
         message_text: Plain text message body.
+        quiet: Use a short timeout and leave logging to the caller.
 
     Returns:
         dict with keys:
@@ -51,13 +52,29 @@ def send_sms(phone_number: str, message_text: str) -> dict:
     if not phone_number or not message_text:
         return {"success": False, "error": "phone_number and message_text are required"}
     if not _GATEWAY_USER or not _GATEWAY_PASSWORD:
-        logger.error("SMS gateway credentials are not configured")
+        if not quiet:
+            logger.error("SMS gateway credentials are not configured")
         return {"success": False, "error": "SMS service is not configured"}
 
     payload = {
         "textMessage": {"text": message_text},
         "phoneNumbers": [phone_number],
     }
+
+    if quiet:
+        try:
+            with requests.post(
+                _GATEWAY_URL,
+                json=payload,
+                auth=HTTPBasicAuth(_GATEWAY_USER, _GATEWAY_PASSWORD),
+                headers={"Content-Type": "application/json"},
+                timeout=(1, 1),
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                return {"success": response.status_code in (200, 202)}
+        except requests.RequestException:
+            return {"success": False}
 
     try:
         response = requests.post(

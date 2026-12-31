@@ -269,6 +269,9 @@ def compute_lead_score(lead_source, start_timeframe, education_status, career_go
 @leads_bp.route("/")
 @login_required
 def dashboard():
+    if request.args.get("source") == "Website" and request.args.get("stage") == "New Lead":
+        return redirect(url_for("leads.leads_list", source="Website", stage="New Lead", status_filter="active"))
+
     today = date.today()
     today_str = today.strftime("%Y-%m-%d")
     month_str = today.strftime("%Y-%m")

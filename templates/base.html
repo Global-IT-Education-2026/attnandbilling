@@ -113,6 +113,10 @@
         </div>
       </div>
       <div class="d-flex align-items-center gap-2 flex-shrink-0">
+        {% if session.get('user_id') and request.blueprint != 'student_portal' %}
+        <a id="website-enquiry-pill" class="badge rounded-pill text-bg-primary text-decoration-none"
+           href="{{ url_for('leads.dashboard', source='Website', stage='New Lead') }}" hidden>New Website</a>
+        {% endif %}
         <div class="erp-topbar-user d-none d-sm-block">
           Logged in: <strong>{{ session.get('username') or session.get('user_name') or 'User' }}</strong>
           {% if session.get('role') %}
@@ -172,6 +176,16 @@
 
 {% if session.get('user_id') and request.blueprint != 'student_portal' %}
 <div class="toast-container position-fixed bottom-0 end-0 p-3">
+  <div class="toast" id="website-enquiry-toast" role="status" aria-live="polite" aria-atomic="true">
+    <div class="toast-header">
+      <strong class="me-auto">New website enquiries</strong>
+      <button class="btn-close" type="button" data-bs-dismiss="toast" aria-label="Dismiss"></button>
+    </div>
+    <div class="toast-body">
+      <p class="mb-2" id="website-enquiry-toast-count"></p>
+      <a class="btn btn-sm btn-primary" href="{{ url_for('leads.dashboard', source='Website', stage='New Lead') }}">Open Website Leads</a>
+    </div>
+  </div>
   <div class="toast" id="crm-followup-toast" role="status" aria-live="polite" aria-atomic="true">
     <div class="toast-header">
       <strong class="me-auto">Lead follow-ups</strong>
@@ -201,6 +215,9 @@
 {% endif %}
 
 <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+{% if session.get('user_id') and request.blueprint != 'student_portal' %}
+<script src="{{ url_for('static', filename='js/website_enquiry_alerts.js') }}"></script>
+{% endif %}
 {% if request.endpoint and (request.endpoint.startswith('billing.') or request.endpoint.startswith('baddebt.') or request.endpoint == 'certificates.admin_issue') %}
 <script src="https://cdn.jsdelivr.net/npm/tom-select/dist/js/tom-select.complete.min.js"></script>
 {% endif %}
@@ -292,6 +309,8 @@
     });
 
     // 4. Dynamic Sidebar Badge Updates
+    var updateWebsiteEnquiries = window.createWebsiteEnquiryAlerts &&
+      window.createWebsiteEnquiryAlerts({{ [session.get('institute_id'), session.get('user_id')]|tojson }});
     var followupsAnnounced = false;
     function updateFollowupReminder(counts) {
       var toast = document.getElementById('crm-followup-toast');
@@ -323,6 +342,7 @@
           return res.json();
         })
         .then(function(data) {
+          if (updateWebsiteEnquiries) updateWebsiteEnquiries(data.website_enquiries);
           updateFollowupReminder(data.followups);
 
           // Leads Badge

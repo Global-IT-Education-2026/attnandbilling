@@ -100,6 +100,9 @@ def app(database, monkeypatch):
     app.register_blueprint(website_bp)
     tenant_context.init_tenant_context(app)
     monkeypatch.setattr(enquiry_api, 'get_conn', database)
+    for institute_id in (7, 8, 9):
+        monkeypatch.delenv(f'WEBSITE_ENQUIRY_ALERT_PHONES_INST_{institute_id}', raising=False)
+    monkeypatch.setattr(enquiry_api, 'send_sms', lambda *a, **kw: pytest.fail('Unexpected SMS'))
     monkeypatch.setattr(tenant_context, 'get_conn', lambda: pytest.fail('Unexpected tenant lookup'))
     return app
 
@@ -126,6 +129,36 @@ def post(app, key, payload=None, **kwargs):
 def rows(database, sql, args=()):
     with closing(database()) as conn:
         return [dict(row) for row in conn.execute(sql, args).fetchall()]
+
+
+def test_optional_sms_is_scoped_and_only_attempted_after_commit(app, database, keys, payload, monkeypatch, caplog):
+    attempts = []
+    recipient = '+12025550123'
+    message = 'New website enquiry received in ERP. Open Leads to follow up.'
+
+    def send_sms(phone, text, *, quiet):
+        committed = rows(database, 'SELECT id FROM website_enquiries WHERE institute_id=7 AND enquiry_id=?',
+                         (payload['enquiry_id'],))
+        attempts.append((phone, text, quiet, bool(committed)))
+        raise RuntimeError(f'Gateway debug details {recipient} {payload["name"]}')
+
+    monkeypatch.setattr(enquiry_api, 'send_sms', send_sms)
+    assert post(app, keys['other'], payload).status_code == 201
+    assert attempts == []
+    monkeypatch.setenv('WEBSITE_ENQUIRY_ALERT_PHONES_INST_7', recipient)
+    assert post(app, keys['primary'], dict(payload, phone='invalid')).status_code == 400
+    assert post(app, keys['other'], dict(payload, enquiry_id=str(uuid4()))).status_code == 201
+    assert attempts == []
+    with caplog.at_level(logging.WARNING):
+        created = post(app, keys['primary'], payload)
+        replay = post(app, keys['primary'], payload)
+    assert (created.status_code, created.json) == (201, {'status': 'created'})
+    assert (replay.status_code, replay.json) == (200, {'status': 'already_received'})
+    assert attempts == [(recipient, message, True, True)]
+    assert caplog.messages.count('Website enquiry SMS alert failed.') == 1
+    for private_value in (recipient, payload['name'], payload['email'], payload['phone'], payload['message']):
+        assert private_value not in caplog.text
+        assert private_value not in message
 
 
 def test_creates_lead_and_isolates_idempotency_by_key(app, keys, database, payload):

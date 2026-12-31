@@ -1,0 +1,8 @@
+{% set waiting = website_enquiries.count if website_enquiries is defined else 0 %}
+{% set age = website_enquiries.oldest_minutes if waiting else 0 %}
+<a id="website-enquiry-banner"
+   class="alert {{ 'alert-danger' if age >= 15 else 'alert-info' }}{{ ' d-flex' if waiting else '' }} flex-wrap justify-content-between gap-2 text-decoration-none"
+   href="{{ url_for('leads.dashboard', source='Website', stage='New Lead') }}"{% if not waiting %} hidden{% endif %}>
+  <span id="website-enquiry-banner-summary">{% if waiting %}{{ waiting }} new website {{ 'enquiry' if waiting == 1 else 'enquiries' }} waiting for follow-up ({{ age }}m old){% endif %}</span>
+  <strong>Open Website Leads</strong>
+</a>
