@@ -1,510 +1,528 @@
-﻿{% extends "base.html" %}
+{% extends "base.html" %}
+{% block title %}Course Catalogue · {{ company.company_short_name }}{% endblock %}
 
-{% block title %}{{ company.company_short_name }} - Courses{% endblock %}
+{% macro rupees(value) -%}
+  {%- set amount = format_inr(value) -%}
+  ₹{{ amount[:-3] if amount.endswith('.00') else amount }}
+{%- endmacro %}
 
-{% block content %}
-
+{% block extra_css %}
 <style>
-  /* ── Page header ─────────────────────────────────────── */
-  .courses-header {
+  .catalogue {
+    --ink: #122737;
+    --muted: #49606d;
+    --line: #c9d7dd;
+    --control-line: #657e8a;
+    --accent: #075b54;
+    --tint: #e9f5f1;
+    color: var(--ink);
+    max-width: 1520px;
+    margin-inline: auto;
+    overflow-wrap: anywhere;
+  }
+  .catalogue [hidden] { display: none !important; }
+  .catalogue :focus-visible {
+    outline: 3px solid #176d97;
+    outline-offset: 2px;
+  }
+  .catalogue-header {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 18px;
-    gap: 12px;
     flex-wrap: wrap;
+    gap: 1rem;
+    padding: clamp(1rem, 3vw, 2rem);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: linear-gradient(115deg, #e3f2ec, #f2f7f9 80%);
   }
-  .courses-header h2 { margin: 0; font-size: 26px; }
-
-  /* ── Search + filter bar ─────────────────────────────── */
-  .courses-toolbar {
+  .catalogue-header h1 {
+    margin: 0 0 .35rem;
+    font-size: clamp(1.85rem, 4vw, 2.65rem);
+    font-weight: 750;
+    letter-spacing: -.035em;
+    color: var(--ink);
+  }
+  .catalogue-header p, .catalogue-results {
+    margin: 0;
+    color: var(--muted);
+  }
+  .catalogue-tools, .catalogue-chips, .catalogue-badges, .catalogue-actions {
     display: flex;
-    gap: 10px;
-    margin-bottom: 18px;
     flex-wrap: wrap;
     align-items: center;
+    gap: .45rem;
   }
-  .courses-search-wrap {
-    position: relative;
-    flex: 1;
-    min-width: 200px;
+  .catalogue-button {
+    display: inline-block;
+    padding: .45rem .75rem;
+    border: 1px solid var(--control-line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font-size: .875rem;
+    font-weight: 650;
+    line-height: 1.35;
+    text-decoration: none;
   }
-  .courses-search-wrap input {
+  .catalogue-button:hover { background: #edf4f6; color: var(--ink); }
+  .catalogue-button-primary, .catalogue-button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+  }
+  .catalogue-button-primary:hover, .catalogue-button[aria-pressed="true"]:hover {
+    background: #054942;
+    color: #fff;
+  }
+  .catalogue-filters {
+    margin-block: 1rem;
+    padding: .9rem;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fff;
+  }
+  .catalogue-fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: .75rem;
+  }
+  .catalogue-field { flex: 1 1 8rem; min-width: 0; }
+  .catalogue-search { flex: 2 1 14rem; }
+  .catalogue-field label, .catalogue-chips legend {
+    display: block;
+    margin: 0 0 .25rem;
+    font-size: .82rem;
+    font-weight: 700;
+  }
+  .catalogue-field input, .catalogue-field select {
+    display: block;
     width: 100%;
-    padding: 9px 14px 9px 38px;
-    border: 1px solid #ddd;
+    min-width: 0;
+    min-height: 40px;
+    padding: .35rem .55rem;
+    border: 1px solid var(--control-line);
     border-radius: 8px;
-    font-size: 14px;
-    outline: none;
-    box-sizing: border-box;
-    transition: border-color .15s;
+    background-color: #fff;
+    color: var(--ink);
   }
-  .courses-search-wrap input:focus { border-color: #0d6efd; }
-  .courses-search-wrap .search-icon {
-    position: absolute;
-    left: 12px; top: 50%;
-    transform: translateY(-50%);
-    color: #999; font-size: 15px;
-    pointer-events: none;
+  .catalogue-field input::placeholder { color: var(--muted); opacity: 1; }
+  .catalogue-check {
+    display: flex;
+    align-items: center;
+    min-height: 40px;
+    gap: .5rem;
+    font-size: .875rem;
+    font-weight: 650;
   }
-  .filter-select {
-    padding: 9px 14px;
-    border: 1px solid #ddd;
-    border-radius: 8px;
-    font-size: 14px;
+  .catalogue-check input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+  .catalogue-chips { min-width: 0; margin-top: .8rem; }
+  .catalogue-chips .catalogue-button { border-radius: 999px; }
+  .catalogue-results { margin-block: .5rem 1rem; font-size: .875rem; }
+  .catalogue-domain { margin-block: 0 1.65rem; }
+  .catalogue-domain-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .4rem .75rem;
+    margin: 0 0 .75rem;
+    padding-bottom: .45rem;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+    font-size: 1.2rem;
+    font-weight: 750;
+  }
+  .catalogue-domain-count {
+    color: var(--muted);
+    font-size: .82rem;
+    font-weight: 600;
+  }
+  .catalogue-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+  .catalogue-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: .75rem;
+    min-width: 0;
+    padding: clamp(.85rem, 1.5vw, 1.25rem);
+    border: 1px solid var(--line);
+    border-radius: 14px;
     background: #fff;
-    cursor: pointer;
-    outline: none;
+    box-shadow: 0 2px 6px #1227370b;
   }
-  .filter-select:focus { border-color: #0d6efd; }
-
-  /* ── Results count ───────────────────────────────────── */
-  .results-count {
-    font-size: 13px;
-    color: #666;
-    margin-bottom: 14px;
+  .catalogue-card h3 {
+    margin: 0;
+    color: var(--ink);
+    font-size: 1.2rem;
+    font-weight: 750;
+    line-height: 1.22;
   }
-
-  /* ── Card grid ───────────────────────────────────────── */
-  .courses-grid {
+  .catalogue-pill {
+    display: inline-block;
+    padding: .18rem .55rem;
+    border-radius: 999px;
+    background: #edf2f5;
+    color: #344d5a;
+    font-size: .75rem;
+    font-weight: 700;
+  }
+  .catalogue-code {
+    background: #e4f2ed;
+    color: #14574e;
+    font: 700 .8rem ui-monospace, Consolas, monospace;
+  }
+  .catalogue-category { background: #e8effd; color: #244b83; }
+  .catalogue-inactive { background: #f9ebe8; color: #833b2c; }
+  .catalogue-duration { align-self: flex-start; font-size: .875rem; }
+  .catalogue-price {
+    padding: .65rem .8rem;
+    border-radius: 9px;
+    background: var(--tint);
+    color: #154f47;
+  }
+  .catalogue-price strong {
+    display: block;
+    font-size: 1.9rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.12;
+  }
+  .catalogue-price-label { font-size: .77rem; font-weight: 700; }
+  .catalogue-note {
+    margin: .25rem 0 0;
+    color: var(--muted);
+    font-size: .79rem;
+    line-height: 1.4;
+  }
+  .catalogue-breakup {
+    padding: .7rem .8rem;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+  }
+  .catalogue-breakup h4 {
+    margin: 0 0 .3rem;
+    font-size: .875rem;
+    font-weight: 750;
+  }
+  .catalogue-breakup dl { margin: 0; }
+  .catalogue-fee-row {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-    gap: 16px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: .4rem;
+    padding-block: .35rem;
+    border-top: 1px solid #e2eaee;
+    font-size: .85rem;
   }
-
-  /* ── Individual card ─────────────────────────────────── */
-  .course-card {
+  .catalogue-fee-row dt { font-weight: 600; }
+  .catalogue-fee-row dd {
+    margin: 0;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .catalogue-fee-tag { display: block; color: var(--muted); font-size: .73rem; font-weight: 500; }
+  .catalogue-fee-tag-eligible { color: #166044; font-weight: 700; }
+  .catalogue-labels { margin-top: .45rem; color: var(--muted); font-size: .79rem; }
+  .catalogue-labels summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+  .catalogue-labels ul { margin: .35rem 0 0; padding-inline-start: 1.15rem; }
+  .catalogue-actions {
+    margin-top: auto;
+    padding-top: .65rem;
+    border-top: 1px solid var(--line);
+  }
+  .catalogue-actions .catalogue-button { padding: .35rem .55rem; font-size: .78rem; }
+  .catalogue-empty {
+    padding: 1.75rem 1rem;
+    border: 1px dashed var(--control-line);
+    border-radius: 14px;
     background: #fff;
-    border: 1px solid #e8ecf0;
-    border-radius: 12px;
-    padding: 18px 18px 14px;
-    box-shadow: 0 1px 4px rgba(0,0,0,.06);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    transition: box-shadow .15s, transform .15s;
-    position: relative;
-    overflow: hidden;
-  }
-  .course-card:hover {
-    box-shadow: 0 4px 14px rgba(0,0,0,.10);
-    transform: translateY(-2px);
-  }
-  .course-card.inactive {
-    background: #fafafa;
-    border-color: #e0e0e0;
-  }
-  .course-card.inactive .course-name { color: #888; }
-
-  /* accent strip on left edge */
-  .course-card::before {
-    content: '';
-    position: absolute;
-    left: 0; top: 0; bottom: 0;
-    width: 4px;
-    border-radius: 12px 0 0 12px;
-    background: #0d6efd;
-  }
-  .course-card.inactive::before { background: #ccc; }
-
-  .course-card-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .course-name {
-    font-size: 14px;
-    font-weight: 700;
-    color: #1a1a2e;
-    line-height: 1.35;
-    flex: 1;
-  }
-
-  /* ── Badges ──────────────────────────────────────────── */
-  .badge-active {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 700;
-    background: #d4edda;
-    color: #155724;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .badge-inactive {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 700;
-    background: #f8d7da;
-    color: #721c24;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  /* ── Meta row ────────────────────────────────────────── */
-  .course-meta {
-    display: flex;
-    gap: 16px;
-    flex-wrap: wrap;
-  }
-  .course-meta-item {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .meta-label {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: .5px;
-    color: #999;
-    font-weight: 600;
-  }
-  .meta-value {
-    font-size: 14px;
-    font-weight: 600;
-    color: #333;
-  }
-  .meta-value.fee-value { color: #0d6efd; }
-
-  /* ── Card actions ────────────────────────────────────── */
-  .course-card-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 4px;
-    padding-top: 10px;
-    border-top: 1px solid #f0f0f0;
-  }
-  .course-card-actions .btn { flex: 1; font-size: 12px; padding: 6px 0; }
-
-  /* ── Empty state ─────────────────────────────────────── */
-  .courses-empty {
-    padding: 60px 20px;
     text-align: center;
-    color: #999;
-    background: #fff;
-    border-radius: 12px;
-    border: 1px dashed #ddd;
   }
-  .courses-empty p { margin: 4px 0; }
+  .catalogue-empty h2 { margin: 0 0 .45rem; font-size: 1.2rem; font-weight: 750; }
 
-  /* ── Domain group heading ───────────────────────────── */
-  .domain-group { margin-bottom: 32px; }
-  .domain-heading {
-    font-size: 15px;
-    font-weight: 700;
-    color: #1e293b;
-    text-transform: uppercase;
-    letter-spacing: .06em;
-    padding: 8px 14px;
-    background: #f1f5f9;
-    border-left: 4px solid #0d6efd;
-    border-radius: 0 8px 8px 0;
-    margin-bottom: 14px;
+  @media (min-width: 768px) {
+    .catalogue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
-
-  /* ── Card grid ───────────────────────────────────────── */
-  .courses-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-    gap: 16px;
+  @media (min-width: 1300px) {
+    .catalogue-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
-
-  /* ── Individual card ─────────────────────────────────── */
-  .course-card {
-    background: #fff;
-    border: 1px solid #e8ecf0;
-    border-radius: 12px;
-    padding: 18px 18px 14px;
-    box-shadow: 0 1px 4px rgba(0,0,0,.06);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    transition: box-shadow .15s, transform .15s;
-    position: relative;
-    overflow: hidden;
+  @media screen {
+    body:has(.catalogue.is-prospect) :is(.erp-sidebar, .erp-topbar, .mobile-bottom-nav, .erp-content > .alert) {
+      display: none !important;
+    }
+    body:has(.catalogue.is-prospect) .erp-main { width: 100%; margin: 0; }
+    .catalogue.is-prospect .catalogue-admin { display: none !important; }
+    .catalogue.is-prospect .catalogue-price strong { font-size: 2.35rem; }
+    .catalogue.is-prospect .catalogue-duration { font-size: 1.04rem; }
+    .catalogue.is-prospect .catalogue-fee-row { font-size: .95rem; }
   }
-  .course-card:hover {
-    box-shadow: 0 4px 14px rgba(0,0,0,.10);
-    transform: translateY(-2px);
-  }
-  .course-card.inactive {
-    background: #fafafa;
-    border-color: #e0e0e0;
-  }
-  .course-card.inactive .course-name { color: #888; }
-
-  /* accent strip on left edge */
-  .course-card::before {
-    content: '';
-    position: absolute;
-    left: 0; top: 0; bottom: 0;
-    width: 4px;
-    border-radius: 12px 0 0 12px;
-    background: #0d6efd;
-  }
-  .course-card.inactive::before { background: #ccc; }
-  .course-card.on-website::before { background: #16a34a; }
-
-  .course-card-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .course-name {
-    font-size: 14px;
-    font-weight: 700;
-    color: #1a1a2e;
-    line-height: 1.35;
-    flex: 1;
-  }
-
-  /* ── Badges ──────────────────────────────────────────── */
-  .badge-active {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 700;
-    background: #d4edda;
-    color: #155724;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .badge-inactive {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 700;
-    background: #f8d7da;
-    color: #721c24;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .badge-website {
-    display: inline-block;
-    padding: 3px 9px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 700;
-    background: #dcfce7;
-    color: #15803d;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  /* ── Meta row ────────────────────────────────────────── */
-  .course-meta {
-    display: flex;
-    gap: 16px;
-    flex-wrap: wrap;
-  }
-  .course-meta-item {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .meta-label {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: .5px;
-    color: #999;
-    font-weight: 600;
-  }
-  .meta-value {
-    font-size: 14px;
-    font-weight: 600;
-    color: #333;
-  }
-  .meta-value.fee-value { color: #0d6efd; }
-
-  /* ── Card actions ────────────────────────────────────── */
-  .course-card-actions {
-    display: flex;
-    gap: 6px;
-    margin-top: 4px;
-    padding-top: 10px;
-    border-top: 1px solid #f0f0f0;
-    flex-wrap: wrap;
-  }
-  .course-card-actions .btn { font-size: 12px; padding: 6px 10px; }
-
-  /* ── Empty state ─────────────────────────────────────── */
-  .courses-empty {
-    padding: 60px 20px;
-    text-align: center;
-    color: #999;
-    background: #fff;
-    border-radius: 12px;
-    border: 1px dashed #ddd;
-  }
-  .courses-empty p { margin: 4px 0; }
-
-  /* ── Mobile tweaks ───────────────────────────────────── */
-  @media (max-width: 480px) {
-    .courses-header h2 { font-size: 20px; }
-    .courses-grid { grid-template-columns: 1fr; }
+  @media print {
+    .catalogue-tools, .catalogue-filters, .catalogue-admin, .catalogue-labels,
+    .catalogue-empty button, .catalogue-results,
+    body:has(.catalogue) :is(.mobile-bottom-nav, .fab-menu, .fab-menu-overlay, .erp-content > .alert) {
+      display: none !important;
+    }
+    .catalogue-header, .catalogue-card, .catalogue-price { background: #fff; box-shadow: none; }
+    .catalogue-header { padding: 0 0 .6rem; margin-bottom: .65rem; border: 0; }
+    .catalogue-header h1 { font-size: 21pt; }
+    .catalogue-domain-heading { break-after: avoid; }
+    .catalogue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+    .catalogue-card { break-inside: avoid; padding: .55rem; gap: .45rem; }
+    .catalogue-card h3 { font-size: 12pt; }
+    .catalogue-price { padding: 0; }
+    .catalogue-price strong { font-size: 17pt; }
+    .catalogue-pill { background: #fff; border: 1px solid var(--control-line); }
   }
 </style>
+{% endblock %}
 
-<!-- Page header -->
-<div class="courses-header">
-  <h2>Courses</h2>
-  {% if session.get('role') == 'admin' %}
-  <a class="btn btn-primary" href="{{ url_for('billing.course_new') }}">+ Add Course</a>
-  {% endif %}
-</div>
-
-<!-- Search & filter toolbar -->
-<div class="courses-toolbar">
-  <div class="courses-search-wrap">
-    <span class="search-icon">&#128269;</span>
-    <input type="text" id="courseSearch" placeholder="Search courses by name…" oninput="filterCourses()">
-  </div>
-  <select class="filter-select" id="statusFilter" onchange="filterCourses()">
-    <option value="all">All Status</option>
-    <option value="active">Active only</option>
-    <option value="inactive">Inactive only</option>
-  </select>
-  <select class="filter-select" id="websiteFilter" onchange="filterCourses()">
-    <option value="all">All</option>
-    <option value="1">🌐 On Website</option>
-    <option value="0">🔒 Hidden</option>
-  </select>
-</div>
-
-<div class="results-count" id="resultsCount"></div>
-
-{% if courses %}
-
-{# ── Grouped by Domain ── #}
-{% for domain, domain_courses in grouped.items() %}
-<div class="domain-group" data-domain="{{ domain }}">
-  <div class="domain-heading">{{ domain }}</div>
-  <div class="courses-grid">
-    {% for c in domain_courses %}
-    <div class="course-card {% if not c.is_active %}inactive{% elif c.show_on_website %}on-website{% endif %}"
-         data-name="{{ c.course_name | lower }}"
-         data-status="{{ 'active' if c.is_active else 'inactive' }}"
-         data-website="{{ '1' if c.show_on_website else '0' }}">
-
-      <div class="course-card-top">
-        <div class="course-name">{{ c.course_name }}</div>
-        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-          {% if c.is_active %}
-            <span class="badge-active">Active</span>
-          {% else %}
-            <span class="badge-inactive">Inactive</span>
-          {% endif %}
-          {% if c.show_on_website %}
-            <span class="badge-website">🌐 On Website</span>
-          {% endif %}
-        </div>
-      </div>
-
-      {% if c.course_category %}
-      <div>
-        <span style="font-size:11px; font-weight:600; padding:3px 9px; border-radius:20px; background:#f3e8ff; color:#7c3aed;">{{ c.course_category }}</span>
-      </div>
-      {% endif %}
-
-      <div class="course-meta">
-        {% if c.duration %}
-        <div class="course-meta-item">
-          <span class="meta-label">Duration</span>
-          <span class="meta-value">{{ c.duration }}</span>
-        </div>
-        {% endif %}
-        {% if c.duration_hours %}
-        <div class="course-meta-item">
-          <span class="meta-label">Hours</span>
-          <span class="meta-value">{{ c.duration_hours }} hrs</span>
-        </div>
-        {% endif %}
-        <div class="course-meta-item">
-          <span class="meta-label">Fee</span>
-          <span class="meta-value fee-value">₹ {{ "%.2f"|format(c.fee or 0) }}</span>
-        </div>
-      </div>
-
-      {% if session.get('role') == 'admin' %}
-      <div class="course-card-actions">
-        <a class="btn btn-secondary btn-sm" href="{{ url_for('billing.course_edit', id=c.id) }}">✏️ Edit</a>
-        {% if smart_counselling_enabled %}
-        <a class="btn btn-primary btn-sm" href="{{ url_for('smart_counselling.course_profile_admin', course_id=c.id) }}">🧠 Course Intelligence</a>
-        {% endif %}
-
-        <form method="POST" action="{{ url_for('billing.course_toggle_active', id=c.id) }}" style="display:contents;">
-          <button type="submit"
-            class="btn btn-sm {% if c.is_active %}btn-warning{% else %}btn-success{% endif %}"
-            onclick="return confirm('{{ 'Deactivate' if c.is_active else 'Activate' }} this course?')">
-            {% if c.is_active %}⏸{% else %}▶{% endif %}
-          </button>
-        </form>
-
-        {% if c.is_active %}
-        <form method="POST" action="{{ url_for('billing.course_toggle_website', id=c.id) }}" style="display:contents;">
-          <button type="submit"
-            class="btn btn-sm {% if c.show_on_website %}btn-outline-danger{% else %}btn-outline-success{% endif %}"
-            onclick="return confirm('{{ 'Remove from website?' if c.show_on_website else 'Add this course to the public website?' }}')">
-            {% if c.show_on_website %}🔒 Remove from Site{% else %}🌐 Add to Website{% endif %}
-          </button>
-        </form>
-        {% endif %}
-      </div>
-      {% endif %}
-
+{% block content %}
+{% set short_labels = {
+  'registration': 'Registration Fee',
+  'materials_vouchers': 'Study Materials & Vouchers',
+  'tuition': 'Tuition Fee'
+} %}
+{% set active_label = active_count ~ (' active course' if active_count == 1 else ' active courses') %}
+<div class="catalogue" id="courseCatalogue">
+  <header class="catalogue-header">
+    <div>
+      <h1>Course Catalogue</h1>
+      <p>{{ active_label }}{% if active_breakup_count %} · {{ active_breakup_count }} with fee breakup{% endif %}</p>
     </div>
-    {% endfor %}
-  </div>
-</div>
-{% endfor %}
+    <div class="catalogue-tools">
+      <button type="button" class="catalogue-button" id="catalogueProspect" aria-pressed="false">Prospect View</button>
+      <button type="button" class="catalogue-button" id="cataloguePrint">Print Brochure</button>
+      {% if is_admin %}
+      <a class="catalogue-button catalogue-button-primary catalogue-admin" href="{{ url_for('billing.course_new') }}">+ Add Course</a>
+      {% endif %}
+    </div>
+  </header>
 
-{% else %}
-<div class="courses-empty">
-  <p style="font-size: 32px;">📘</p>
-  <p style="font-size: 15px; font-weight: 600; margin-top: 8px;">No courses found.</p>
-  <p style="font-size: 13px; margin-top: 4px;">Add your first course to get started.</p>
+  <section class="catalogue-filters" aria-label="Course filters">
+    <div class="catalogue-fields">
+      <div class="catalogue-field catalogue-search">
+        <label for="catalogueSearch">Search by course name or code</label>
+        <input type="search" id="catalogueSearch" placeholder="e.g. Excel or GIT - 101">
+      </div>
+      {% if is_admin %}
+      <div class="catalogue-field catalogue-admin">
+        <label for="catalogueStatus">Status</label>
+        <select id="catalogueStatus">
+          <option value="active" selected>Active only</option>
+          <option value="all">All</option>
+          <option value="inactive">Inactive only</option>
+        </select>
+      </div>
+      <div class="catalogue-field catalogue-admin">
+        <label for="catalogueWebsite">Website</label>
+        <select id="catalogueWebsite">
+          <option value="">All courses</option>
+          <option value="1">On website</option>
+          <option value="0">Hidden from website</option>
+        </select>
+      </div>
+      {% endif %}
+      {% if domains %}
+      <div class="catalogue-field">
+        <label for="catalogueDomain">Domain</label>
+        <select id="catalogueDomain">
+          <option value="">All domains</option>
+          {% for domain in domains %}
+          <option value="{{ domain }}">{{ domain }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+      <label class="catalogue-check"><input type="checkbox" id="catalogueHasBreakup"> Has Fee Breakup</label>
+    </div>
+    {% if categories %}
+    <fieldset class="catalogue-chips">
+      <legend>Category</legend>
+      <button type="button" class="catalogue-button" data-category-filter="" aria-pressed="true">All</button>
+      {% for category in categories %}
+      <button type="button" class="catalogue-button" data-category-filter="{{ category }}" aria-pressed="false">{{ category }}</button>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
+  </section>
+
+  <p class="catalogue-results" id="catalogueResults" role="status">Showing {{ active_label }}</p>
+  {% for domain, domain_courses in grouped.items() %}
+  {% set active_in_domain = domain_courses | selectattr('is_active') | list | length %}
+  <section class="catalogue-domain" data-domain="{{ domain }}" {% if not active_in_domain %}hidden{% endif %}>
+    <h2 class="catalogue-domain-heading">{{ domain }}
+      <span class="catalogue-domain-count">{{ active_in_domain }} {{ 'course' if active_in_domain == 1 else 'courses' }}</span>
+    </h2>
+    <div class="catalogue-grid">
+      {% for c in domain_courses %}
+      {% set breakup = fee_breakups_by_course.get(c.id, []) %}
+      {% set code = breakup | map(attribute='course_code') | select | first | default('') %}
+      {% set category = (c.course_category or '') | trim %}
+      <article class="catalogue-card" data-course-id="{{ c.id }}" data-name="{{ c.course_name }}" data-code="{{ code }}"
+               data-status="{{ 'active' if c.is_active else 'inactive' }}" data-category="{{ category }}"
+               data-breakup="{{ '1' if breakup else '0' }}" data-website="{{ '1' if c.show_on_website else '0' }}"
+               {% if not c.is_active %}hidden{% endif %}>
+        {% if code or category or (is_admin and (c.show_on_website or not c.is_active)) %}
+        <div class="catalogue-badges">
+          {% if code %}<span class="catalogue-pill catalogue-code">{{ code }}</span>{% endif %}
+          {% if category %}<span class="catalogue-pill catalogue-category">{{ category }}</span>{% endif %}
+          {% if is_admin and c.show_on_website %}<span class="catalogue-pill catalogue-admin">Website</span>{% endif %}
+          {% if is_admin and not c.is_active %}<span class="catalogue-pill catalogue-inactive catalogue-admin">Inactive</span>{% endif %}
+        </div>
+        {% endif %}
+        <h3>{{ c.course_name }}</h3>
+        {% if c.duration_hours or c.duration %}
+        <span class="catalogue-pill catalogue-duration">{{ c.duration_hours ~ (' Hour' if c.duration_hours == 1 else ' Hours') if c.duration_hours else c.duration }}</span>
+        {% endif %}
+        <div class="catalogue-price">
+          <span class="catalogue-price-label">Total Course Fee</span>
+          <strong>{{ rupees(c.fee) }}</strong>
+          <p class="catalogue-note">{{ 'Total inclusive of registration, materials & tuition' if breakup else 'Single-fee course' }}</p>
+        </div>
+
+        {% if breakup %}
+        <section class="catalogue-breakup">
+          <h4>Fee Breakup</h4>
+          <dl>
+            {% for component in breakup %}
+            <div class="catalogue-fee-row">
+              <dt>{{ short_labels.get(component.component_key, component.label) }}
+                {% if not component.is_refundable %}<span class="catalogue-fee-tag">Non-refundable</span>{% endif %}
+                {% if component.allow_discount %}<span class="catalogue-fee-tag catalogue-fee-tag-eligible">Discount eligible</span>{% endif %}
+              </dt>
+              <dd>{{ rupees(component.amount) }}</dd>
+            </div>
+            {% endfor %}
+          </dl>
+          <p class="catalogue-note">Discounts apply to Tuition Fee only.</p>
+          <details class="catalogue-labels">
+            <summary>Official fee labels</summary>
+            <ul>
+              {% for component in breakup %}<li>{{ component.label }}</li>{% endfor %}
+            </ul>
+          </details>
+        </section>
+        {% endif %}
+
+        {% if is_admin %}
+        <footer class="catalogue-actions catalogue-admin">
+          <a class="catalogue-button" href="{{ url_for('billing.course_edit', id=c.id) }}">Edit</a>
+          {% if smart_counselling_enabled %}
+          <a class="catalogue-button" href="{{ url_for('smart_counselling.course_profile_admin', course_id=c.id) }}">Course Intelligence</a>
+          {% endif %}
+          <form method="POST" action="{{ url_for('billing.course_toggle_active', id=c.id) }}">
+            <button class="catalogue-button" type="submit"
+                    onclick="return confirm('{{ 'Deactivate' if c.is_active else 'Activate' }} this course?')">{{ 'Deactivate' if c.is_active else 'Activate' }}</button>
+          </form>
+          {% if c.is_active %}
+          <form method="POST" action="{{ url_for('billing.course_toggle_website', id=c.id) }}">
+            <button class="catalogue-button" type="submit"
+                    onclick="return confirm('{{ 'Remove from website?' if c.show_on_website else 'Add this course to the public website?' }}')">{{ 'Remove from Website' if c.show_on_website else 'Add to Website' }}</button>
+          </form>
+          {% endif %}
+        </footer>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <section class="catalogue-empty" id="catalogueEmpty" {% if active_count %}hidden{% endif %}>
+    <h2>No courses match these filters</h2>
+    <button type="button" class="catalogue-button" id="catalogueReset">Reset filters</button>
+  </section>
 </div>
-{% endif %}
 
 <script>
-  function filterCourses() {
-    const q = document.getElementById('courseSearch').value.toLowerCase().trim();
-    const status = document.getElementById('statusFilter').value;
-    const website = document.getElementById('websiteFilter').value;
-    const cards = document.querySelectorAll('.course-card');
-    let visible = 0;
+  (() => {
+    const catalogue = document.getElementById('courseCatalogue');
+    const search = document.getElementById('catalogueSearch');
+    const status = document.getElementById('catalogueStatus');
+    const website = document.getElementById('catalogueWebsite');
+    const domain = document.getElementById('catalogueDomain');
+    const breakup = document.getElementById('catalogueHasBreakup');
+    const prospect = document.getElementById('catalogueProspect');
+    const chips = [...catalogue.querySelectorAll('[data-category-filter]')];
+    const domains = [...catalogue.querySelectorAll('.catalogue-domain')].map(section => ({
+      section,
+      cards: [...section.querySelectorAll('.catalogue-card')],
+      count: section.querySelector('.catalogue-domain-count'),
+    }));
+    const results = document.getElementById('catalogueResults');
+    const empty = document.getElementById('catalogueEmpty');
 
-    cards.forEach(card => {
-      const nameMatch = card.dataset.name.includes(q);
-      const statusMatch = status === 'all' || card.dataset.status === status;
-      const websiteMatch = website === 'all' || card.dataset.website === website;
-      const show = nameMatch && statusMatch && websiteMatch;
-      card.style.display = show ? '' : 'none';
-      if (show) visible++;
+    const courseCount = count => count + (count === 1 ? ' course' : ' courses');
+    const normalizeCode = value => value.toLowerCase().replace(/[\s-]+/g, '');
+    let category = '';
+    let prospectMode = false;
+
+    function filterCourses() {
+      const query = search.value.trim().toLowerCase();
+      const codeQuery = normalizeCode(query);
+      const statusFilter = prospectMode ? 'active' : (status?.value || 'active');
+      const websiteFilter = prospectMode ? '' : website?.value;
+      let total = 0;
+
+      for (const { section, cards, count } of domains) {
+        let visible = 0;
+        for (const card of cards) {
+          const data = card.dataset;
+          const searchMatch = data.name.toLowerCase().includes(query)
+            || (codeQuery && normalizeCode(data.code).includes(codeQuery));
+          const show = searchMatch
+            && (!domain?.value || section.dataset.domain === domain.value)
+            && (statusFilter === 'all' || data.status === statusFilter)
+            && (!websiteFilter || data.website === websiteFilter)
+            && (!category || data.category === category)
+            && (!breakup.checked || data.breakup === '1');
+          card.hidden = !show;
+          if (show) visible++;
+        }
+        count.textContent = courseCount(visible);
+        section.hidden = visible === 0;
+        total += visible;
+      }
+      results.textContent = 'Showing ' + courseCount(total);
+      empty.hidden = total !== 0;
+    }
+
+    function selectCategory(value) {
+      category = value;
+      for (const chip of chips) {
+        chip.setAttribute('aria-pressed', String(chip.dataset.categoryFilter === value));
+      }
+    }
+
+    search.addEventListener('input', filterCourses);
+    for (const control of [status, website, domain, breakup]) {
+      control?.addEventListener('change', filterCourses);
+    }
+    for (const chip of chips) {
+      chip.addEventListener('click', () => {
+        selectCategory(chip.dataset.categoryFilter);
+        filterCourses();
+      });
+    }
+    prospect.addEventListener('click', () => {
+      prospectMode = !prospectMode;
+      prospect.setAttribute('aria-pressed', String(prospectMode));
+      catalogue.classList.toggle('is-prospect', prospectMode);
+      filterCourses();
     });
-
-    // Hide domain group headings when all cards in them are hidden
-    document.querySelectorAll('.domain-group').forEach(group => {
-      const anyVisible = [...group.querySelectorAll('.course-card')]
-        .some(c => c.style.display !== 'none');
-      group.style.display = anyVisible ? '' : 'none';
+    document.getElementById('catalogueReset').addEventListener('click', () => {
+      search.value = '';
+      if (status) status.value = 'active';
+      if (website) website.value = '';
+      if (domain) domain.value = '';
+      breakup.checked = false;
+      selectCategory('');
+      filterCourses();
+      search.focus();
     });
-
-    const total = cards.length;
-    const countEl = document.getElementById('resultsCount');
-    countEl.textContent = visible === total
-      ? `Showing all ${total} course${total !== 1 ? 's' : ''}`
-      : `Showing ${visible} of ${total} course${total !== 1 ? 's' : ''}`;
-  }
-
-  document.addEventListener('DOMContentLoaded', filterCourses);
+    document.getElementById('cataloguePrint').addEventListener('click', () => window.print());
+    filterCourses();
+  })();
 </script>
-
 {% endblock %}

@@ -4448,31 +4448,57 @@ def export_students_csv():
 @billing_bp.route("/courses")
 @login_required
 def courses():
-    conn = get_conn()
-    cur = conn.cursor()
     current_inst = get_current_institute_id(default=1)
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT *
+            FROM courses
+            WHERE institute_id = ?
+            ORDER BY
+                CASE WHEN course_domain IS NULL OR TRIM(course_domain) = '' THEN 1 ELSE 0 END,
+                course_domain,
+                CASE WHEN duration_hours IS NULL THEN 9999 ELSE duration_hours END,
+                course_name
+        """, (current_inst,))
+        catalogue_courses = cur.fetchall()
+        components = fee_components.load(cur, current_inst, include_inactive=True)
+    finally:
+        conn.close()
 
-    cur.execute("""
-        SELECT *
-        FROM courses
-        WHERE institute_id = ?
-        ORDER BY
-            CASE WHEN course_domain IS NULL OR course_domain = '' THEN 1 ELSE 0 END,
-            course_domain,
-            CASE WHEN duration_hours IS NULL THEN 9999 ELSE duration_hours END,
-            course_name
-    """, (current_inst,))
-    courses = cur.fetchall()
-    conn.close()
+    fee_breakups_by_course = {}
+    for component in components:
+        fee_breakups_by_course.setdefault(component["course_id"], []).append(component)
 
-    # Group by domain for the grouped view
-    from collections import OrderedDict
-    grouped = OrderedDict()
-    for c in courses:
-        key = c["course_domain"] or "(No Domain)"
-        grouped.setdefault(key, []).append(c)
+    grouped = {}
+    categories = set()
+    active_count = 0
+    active_breakup_count = 0
+    is_admin = session.get("role") == "admin"
+    for course in catalogue_courses:
+        if course["is_active"]:
+            active_count += 1
+            active_breakup_count += course["id"] in fee_breakups_by_course
+        elif not is_admin:
+            continue
+        domain = (course["course_domain"] or "").strip() or "Other / Uncategorized"
+        grouped.setdefault(domain, []).append(course)
+        category = (course["course_category"] or "").strip()
+        if category:
+            categories.add(category)
 
-    return render_template("billing/courses.html", courses=courses, grouped=grouped)
+    return render_template(
+        "billing/courses.html",
+        grouped=grouped,
+        domains=tuple(grouped),
+        categories=sorted(categories, key=str.casefold),
+        active_count=active_count,
+        active_breakup_count=active_breakup_count,
+        fee_breakups_by_course=fee_breakups_by_course,
+        format_inr=_format_inr,
+        is_admin=is_admin,
+    )
 
 
 COURSE_DOMAINS = [

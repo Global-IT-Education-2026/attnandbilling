@@ -75,7 +75,7 @@ def parse_form(form, fee):
     return course_code or None, rows
 
 
-def load(cur, institute_id, course_id=None):
+def load(cur, institute_id, course_id=None, *, include_inactive=False):
     sql = """
         SELECT f.*, c.course_name
         FROM course_fee_components f
@@ -83,11 +83,11 @@ def load(cur, institute_id, course_id=None):
         WHERE f.institute_id = ?
     """
     params = [institute_id]
-    if course_id is None:
-        sql += " AND c.is_active = 1"
-    else:
+    if course_id is not None:
         sql += " AND f.course_id = ?"
         params.append(course_id)
+    elif not include_inactive:
+        sql += " AND c.is_active = 1"
     try:
         cur.execute(sql + " ORDER BY f.course_id, f.sort_order, f.id", params)
         return cur.fetchall()
