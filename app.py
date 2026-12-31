@@ -175,6 +175,8 @@ def create_app():
     @app.before_request
     def enforce_platform_control_plane_boundary():
         """Keep platform identities out of tenant modules unless support is active."""
+        if request.endpoint == "website.website_enquiries":
+            return None
         if not session.get("platform_account_id"):
             return None
         endpoint = request.endpoint or ""
@@ -285,6 +287,8 @@ def create_app():
     @app.before_request
     def enforce_subscription_access():
         """Apply lifecycle and feature entitlements to authenticated tenants."""
+        if request.endpoint == "website.website_enquiries":
+            return None
         if not (session.get("user_id") or session.get("student_id")):
             return None
         if session.get("platform_role") == "platform_owner":

@@ -249,6 +249,9 @@ def _record_security_event(event_type, tenant=None, details=None):
 
 
 def _bind_request_tenant():
+    if request.endpoint == "website.website_enquiries":
+        # Machine requests derive their institute exclusively from the API key.
+        return None
     mode = current_app.config.get("TENANT_RESOLUTION_MODE", "observe")
     if mode == "off":
         return None

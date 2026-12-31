@@ -2829,6 +2829,9 @@ def init_db():
     from services.erp_schema import init_sqlite_schema as init_accuracy_schema
     init_accuracy_schema(conn)
 
+    from services.website_enquiries import init_sqlite_schema as init_website_enquiry_schema
+    init_website_enquiry_schema(conn)
+
     # ---------- SMART COUNSELLING PHASE 2 ----------
     from modules.smart_counselling.schema import ensure_smart_counselling_schema
     ensure_smart_counselling_schema(conn)
