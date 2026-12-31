@@ -2,16 +2,17 @@
 
 **To:** Website team (`gitwebsite`)
 
-**ERP status:** Draft implementation. The public endpoint becomes available after the ERP release and separate manual MySQL migration are approved and completed.
+**ERP status:** **LIVE in production** as of **31 December 2026** (`global-it-erp-production-release-a520888`, PR #33). Both `website_batches` and `website_batch_api_keys` are created on Cloud SQL, and the Institute 1 batch API key (`label = gitwebsite-batches`, ID `1`) is registered as a SHA-256 hash only. Naveen holds the raw key privately for server-side delivery.
 
 ## Production URL and authentication
 
 ```text
 GET https://www.globaliterp.com/api/v1/website-batches
 Authorization: Bearer <ERP_BATCH_KEY>
+User-Agent: gitwebsite-batch-sync/1.0
 ```
 
-Use the `www.` URL. The apex domain returns a 301 redirect and clients may drop the Authorization header on redirect. Configure `ERP_BATCH_URL` and `ERP_BATCH_KEY` privately on the website server. Fetch server-side and keep the key out of client code, Git, chat, and logs.
+Use the `www.` URL. The apex domain returns a 301 redirect and clients may drop the Authorization header on redirect. **Always send an explicit `User-Agent` header** (for example `gitwebsite-batch-sync/1.0` or use `requests`): Python's default `Python-urllib/3.12` User-Agent is blocked with HTTP `403` by Cloudflare before reaching the ERP. Configure `ERP_BATCH_URL` and `ERP_BATCH_KEY` privately on the website server. Fetch server-side and keep the key out of client code, Git, chat, and logs.
 
 The batch API accepts only active batch keys. The enquiry key continues to be used with the existing enquiry POST. Query parameters, including `institute_id`, do not change the institute selected by the key.
 
@@ -76,9 +77,13 @@ WHERE institute_id = ? AND id = ? AND is_active = 1 AND revoked_at IS NULL;
 
 Transfer the raw key to the website operator through the approved secret channel. Remove the private handoff file according to the operator’s secret handling procedure.
 
-## Reported handover checks
+## Verified live checks · 31 December 2026
 
-- **Request 3** — The supplied handover reports two exact branch matches, 13 new courses live via PR #30, and the previous 22 untouched.
-- **Request 4** — The supplied ERP snapshot reports 3 enquiries, latest at `2026-12-31T12:00:52+05:30`.
-
-These are dated handover facts. Draft implementation checks used disposable data.
+- **Request 3 (branches & courses)** — Both branches (`Head Office`, `Hoskote Branch`) match exactly. All **13 new courses** (`GIT - 101` to `GIT - 302`) and their 39 fee components are live in Institute 1 via PR #30 (`ops/seed_new_courses_2027.py`, repeat dry-run `0 / 0`); the previous 22 courses remain untouched.
+- **Request 4 (enquiries & retry task)** — Closed. ERP `website_enquiries` reported **`3` rows**, latest **`2026-12-31T12:00:52+05:30`**, and Naveen verified that `flask send-enquiries` is **enabled and error-free** on PythonAnywhere Tasks.
+- **Live batch API smoke checks (`release-a520888`)**:
+  - `GET https://www.globaliterp.com/api/v1/website-batches` without key → `401 {"error":"unauthorized"}`
+  - `GET https://www.globaliterp.com/api/v1/website-batches` with live batch key + `User-Agent` → `200`, `cache-control: no-store`, `{"batches":[],"generated_at":"2026-12-31T17:40:14+05:30"}`
+  - `POST https://www.globaliterp.com/api/v1/website-enquiries` with the batch key → `401 {"error":"unauthorized"}` (cross-key isolation verified live)
+  - Note: Python's default `urllib.request` User-Agent received Cloudflare `403`; send a standard `User-Agent` header when calling the endpoint.
+- **Pending final website-side check** — Naveen will tick **Show on website** on a real upcoming batch in `/attendance/batches` and verify it appears/disappears cleanly on the live endpoint after `ERP_BATCH_KEY` is configured on `gitwebsite`.
