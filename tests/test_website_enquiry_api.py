@@ -94,7 +94,8 @@ def keys(database):
 def app(database, monkeypatch):
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY=secrets.token_hex(32), APP_ENV='production',
-                      TENANT_RESOLUTION_MODE='strict', RATELIMIT_STORAGE_URI='memory://')
+                      TENANT_RESOLUTION_MODE='strict', RATELIMIT_ENABLED=True,
+                      RATELIMIT_STORAGE_URI='memory://')
     csrf.init_app(app)
     limiter.init_app(app)
     app.register_blueprint(website_bp)
