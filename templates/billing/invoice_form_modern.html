@@ -226,6 +226,11 @@
   }
 
   /* Items Management */
+  .bill-items-card {
+    container: bill-items / inline-size;
+    --item-columns: minmax(136px, 2.4fr) minmax(56px, 0.55fr) minmax(90px, 0.95fr) minmax(130px, 1.45fr) minmax(90px, 0.95fr) 46px;
+  }
+
   .items-container {
     margin-bottom: 25px;
   }
@@ -280,8 +285,8 @@
   }
 
   .add-item-btn {
-    background: var(--accent-color);
-    color: white;
+    background: #4f46e5;
+    color: #ffffff;
     border: none;
     padding: 12px 24px;
     border-radius: 10px;
@@ -297,7 +302,8 @@
   }
 
   .add-item-btn:hover {
-    background: var(--accent-hover);
+    background: #4338ca;
+    color: #ffffff;
     transform: translateY(-1px);
     box-shadow: 0 6px 12px -1px rgba(99, 102, 241, 0.3);
   }
@@ -310,7 +316,7 @@
     padding: 16px;
     margin-bottom: 16px;
     display: grid;
-    grid-template-columns: minmax(240px, 2.4fr) minmax(72px, 0.6fr) minmax(116px, 1fr) minmax(180px, 1.35fr) minmax(116px, 1fr) 44px;
+    grid-template-columns: var(--item-columns);
     gap: 16px;
     align-items: start;
     transition: all 0.2s ease;
@@ -325,7 +331,7 @@
 
   .item-header-row {
     display: grid;
-    grid-template-columns: minmax(240px, 2.4fr) minmax(72px, 0.6fr) minmax(116px, 1fr) minmax(180px, 1.35fr) minmax(116px, 1fr) 44px;
+    grid-template-columns: var(--item-columns);
     gap: 16px;
     background: var(--primary-color);
     color: white;
@@ -349,6 +355,8 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .item-field-group label {
@@ -371,11 +379,12 @@
     .bill-items-card .items-toolbar {
       flex: 0 1 660px;
     }
+  }
 
+  @container bill-items (width >= 650px) {
     .bill-items-card .item-row,
     .bill-items-card .item-header-row {
-      gap: 14px;
-      grid-template-columns: minmax(260px, 2.4fr) minmax(74px, 0.55fr) minmax(120px, 0.95fr) minmax(190px, 1.45fr) minmax(120px, 0.95fr) 46px;
+      gap: 12px;
     }
 
     .bill-items-card .item-row {
@@ -412,6 +421,10 @@
 
     .bill-items-card .discount-group input.discount-value {
       min-width: 0;
+    }
+
+    .bill-items-card .item-row > .item-delete-btn {
+      align-self: start;
     }
 
     .bill-items-card .item-delete-btn {
@@ -542,7 +555,8 @@
 
   .discount-group input.discount-value {
     flex: 1;
-    padding: 10px 12px !important;
+    min-width: 0;
+    padding: 10px 8px !important;
     border: 1.5px solid #cbd5e1;
     border-radius: 8px;
     font-size: 14px;
@@ -555,6 +569,135 @@
     outline: none;
     border-color: var(--accent-color);
     box-shadow: 0 0 0 3px var(--accent-glow);
+  }
+
+  .item-row .discount-group select:disabled,
+  .item-row .discount-group input:disabled,
+  .item-row input[readonly] {
+    background: #f1f5f9;
+    color: #64748b;
+    border-color: #cbd5e1;
+    cursor: not-allowed;
+    opacity: 1;
+    outline: none;
+    box-shadow: none;
+  }
+
+  .discount-group [hidden],
+  .item-field-group .course-select[hidden] {
+    display: none;
+  }
+
+  .course-fee-group {
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    background: #f8fafc;
+    margin-bottom: 16px;
+  }
+
+  .course-fee-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  .course-fee-title {
+    flex: 1 1 12rem;
+    min-width: 0;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 750;
+    color: var(--primary-color);
+    overflow-wrap: anywhere;
+  }
+
+  .course-fee-admission {
+    flex-basis: 100%;
+    color: #475569;
+    font-size: 12px;
+  }
+
+  .course-fee-admission summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .course-fee-admission input {
+    display: block;
+    max-width: 240px;
+    margin-top: 6px;
+  }
+
+  .course-fee-remove {
+    min-height: 36px;
+    background: #fff;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .course-fee-remove:hover {
+    background: #fee2e2;
+  }
+
+  .bill-items-card .course-fee-group .item-row {
+    border: 0;
+    border-bottom: 1px solid #e2e8f0;
+    border-radius: 0;
+    margin: 0;
+    background: #fff;
+    box-shadow: none;
+  }
+
+  .bill-items-card .course-fee-group .item-row:last-child {
+    border-bottom: 0;
+    border-radius: 0 0 11px 11px;
+  }
+
+  .course-fee-group .invoice-item-description {
+    font-weight: 700;
+  }
+
+  .fee-status,
+  .fee-discount-badge {
+    align-self: flex-start;
+    display: inline-block;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border-radius: 10px;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+
+  .fee-status {
+    background: #fef3c7;
+    color: #854d0e;
+  }
+
+  .fee-status.is-refundable {
+    background: #dcfce7;
+    color: #166534;
+  }
+
+  .fee-discount-badge {
+    margin-block: 9px;
+  }
+
+  .course-fee-group .discount-calc-helper:empty {
+    display: none;
   }
 
   .discount-calc-helper {
@@ -586,7 +729,6 @@
     justify-content: center;
     transition: all 0.2s ease;
     align-self: center;
-    margin-top: auto;
   }
 
   .item-delete-btn:hover {
@@ -936,10 +1078,6 @@
       grid-template-columns: 1fr;
     }
 
-    .item-header-row {
-      display: none !important;
-    }
-
     .items-toolbar {
       width: 100%;
       margin-left: 0;
@@ -955,18 +1093,37 @@
     .add-item-btn {
       justify-content: center;
     }
+  }
 
-    /* Transform grid into stacked mobile cards */
+  @container bill-items (width < 650px) {
+    .item-header-row {
+      display: none;
+    }
+
+    .items-toolbar {
+      width: 100%;
+      margin-left: 0;
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .payment-type-inline {
+      min-width: 0;
+    }
+
+    .add-item-btn {
+      justify-content: center;
+    }
+
     #itemsContainer {
       counter-reset: item-counter;
     }
 
     .item-row {
       counter-increment: item-counter;
-      grid-template-columns: 1fr 1fr;
-      gap: 16px;
-      padding: 20px;
-      padding-top: 54px !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      padding: 54px 16px 16px;
       background: #f8fafc;
       border: 1.5px solid #cbd5e1;
       border-radius: 16px;
@@ -1010,6 +1167,37 @@
       color: white;
     }
 
+    .bill-items-card .course-fee-group .item-row {
+      counter-increment: none;
+      padding: 12px;
+    }
+
+    .course-fee-group .item-row::before {
+      content: none;
+    }
+
+    .course-fee-group .item-field-group:first-child label {
+      display: none;
+    }
+  }
+
+  @container bill-items (width < 330px) {
+    .discount-group select.discount-type {
+      width: 38px !important;
+      min-width: 38px !important;
+    }
+
+    .discount-group input.discount-value {
+      appearance: textfield;
+      padding-inline: 6px !important;
+    }
+
+    .discount-group input.discount-value::-webkit-inner-spin-button {
+      appearance: none;
+    }
+  }
+
+  @media (max-width: 992px) {
     /* Transform installments into stacked mobile cards */
     #installmentContainer {
       counter-reset: installment-counter;
@@ -1075,8 +1263,13 @@
     }
 
     .item-row {
-      padding: 16px;
-      padding-top: 48px !important;
+      padding: 48px 12px 12px;
+    }
+
+    .payment-type-inline .installment-type-tabs label {
+      min-width: 0;
+      padding: 8px 4px;
+      white-space: normal;
     }
 
     .item-row::before {
@@ -1167,7 +1360,7 @@
               </div>
             </div>
             <button type="button" class="add-item-btn" onclick="addItemRow()">
-              ➕ Add Item
+              + Add Item
             </button>
           </div>
         </div>
@@ -1310,10 +1503,9 @@
   }
 
   // Create a new item row
-  function createItemRow(item = null, feeGroup = null) {
+  function createItemRow(item = null, grouped = false) {
     const row = document.createElement('div');
     row.className = 'item-row';
-    row.feeGroup = feeGroup;
     const isComponent = Boolean(item?.component_key);
     const discountLocked = item?.allow_discount === false;
 
@@ -1335,7 +1527,10 @@
         <label>Course</label>
         <select name="item_course_id[]" class="course-select" ${isComponent ? 'hidden' : ''}></select>
         <div class="invoice-item-description"></div>
-        <label>Existing admission ID (additional invoices only)</label><input name="item_admission_id[]" maxlength="32" placeholder="Admission ID">
+        ${isComponent ? '<span class="fee-status"></span>' : ''}
+        ${grouped
+          ? '<input type="hidden" name="item_admission_id[]">'
+          : '<label>Existing admission ID (additional invoices only)</label><input name="item_admission_id[]" maxlength="32" placeholder="Admission ID">'}
         <input type="hidden" name="item_course_name[]">
       </div>
 
@@ -1356,12 +1551,13 @@
       <div class="item-field-group">
         <label>Discount</label>
         <div class="discount-group">
-          <select class="discount-type" ${discountLocked ? 'disabled' : ''} onchange="calculateInvoiceTotals()">
+          ${discountLocked ? '<span class="fee-discount-badge">No discount</span>' : ''}
+          <select class="discount-type" aria-label="Discount type" ${discountLocked ? 'disabled hidden' : ''} onchange="calculateInvoiceTotals()">
             <option value="flat">₹</option>
             <option value="percent">%</option>
           </select>
-          <input type="number" class="discount-value" min="0" step="0.01"
-                 value="${discountDisplayValue}" ${discountLocked ? 'disabled' : ''} oninput="calculateInvoiceTotals()">
+          <input type="number" class="discount-value" aria-label="Discount value" min="0" step="0.01"
+                 value="${discountDisplayValue}" ${discountLocked ? 'disabled hidden' : ''} oninput="calculateInvoiceTotals()">
         </div>
         <input type="hidden" name="item_discount[]" class="item-discount" value="${discount.toFixed(2)}">
         <div class="discount-calc-helper"></div>
@@ -1375,9 +1571,7 @@
         </div>
       </div>
 
-      <button type="button" class="item-delete-btn" aria-label="${feeGroup ? 'Remove all fees for this course' : 'Remove item'}">
-        ✕
-      </button>
+      ${grouped ? '' : '<button type="button" class="item-delete-btn" aria-label="Remove item">✕</button>'}
     `;
 
     const select = row.querySelector('.course-select');
@@ -1394,28 +1588,26 @@
     }
     if (item?.course_id) select.value = item.course_id;
     const description = item?.description ?? item?.course_name ?? '';
-    row.querySelector('.invoice-item-description').textContent = description;
+    const componentLabels = {
+      registration: 'Registration',
+      materials_vouchers: 'Materials & Vouchers',
+      tuition: 'Tuition Fee'
+    };
+    row.querySelector('.invoice-item-description').textContent = grouped
+      ? componentLabels[item.component_key]
+      : description;
+    if (isComponent) {
+      const refundable = item.component_key === 'tuition';
+      const status = row.querySelector('.fee-status');
+      status.textContent = `${refundable ? 'Refundable' : 'Non-refundable'} · ${discountLocked ? 'No discount' : 'Discount allowed'}`;
+      status.classList.toggle('is-refundable', refundable);
+    }
     row.querySelector('[name="item_course_name[]"]').value = description;
     const admissionInput = row.querySelector('[name="item_admission_id[]"]');
     admissionInput.value = item?.admission_id ?? '';
-    if (feeGroup) {
-      admissionInput.addEventListener('input', () => {
-        for (const sibling of row.parentElement.children) {
-          if (sibling.feeGroup === feeGroup) {
-            sibling.querySelector('[name="item_admission_id[]"]').value = admissionInput.value;
-          }
-        }
-      });
-    }
-    row.querySelector('.item-delete-btn').addEventListener('click', () => {
-      if (feeGroup) {
-        for (const sibling of Array.from(row.parentElement.children)) {
-          if (sibling.feeGroup === feeGroup) sibling.remove();
-        }
-      } else {
-        select.tomselect?.destroy();
-        row.remove();
-      }
+    row.querySelector('.item-delete-btn')?.addEventListener('click', () => {
+      select.tomselect?.destroy();
+      row.remove();
       calculateInvoiceTotals();
     });
     if (!isComponent) queueMicrotask(() => {
@@ -1423,6 +1615,59 @@
     });
 
     return row;
+  }
+
+  function createCourseFeeGroup(courseName, items) {
+    const group = document.createElement('section');
+    group.className = 'course-fee-group';
+    group.innerHTML = `
+      <div class="course-fee-header">
+        <h4 class="course-fee-title"></h4>
+        <button type="button" class="course-fee-remove">Remove course</button>
+        <details class="course-fee-admission">
+          <summary>Existing admission ID (additional invoices only)</summary>
+          <div class="form-field">
+            <input aria-label="Existing admission ID (additional invoices only)" maxlength="32" placeholder="Admission ID">
+          </div>
+        </details>
+      </div>
+    `;
+    group.querySelector('.course-fee-title').textContent = courseName;
+    const admission = group.querySelector('.course-fee-admission input');
+    admission.value = items[0].admission_id ?? '';
+    const rows = items.map(item => createItemRow(item, true));
+    const admissionFields = rows.map(row => row.querySelector('[name="item_admission_id[]"]'));
+    admission.addEventListener('input', () => {
+      admissionFields.forEach(field => { field.value = admission.value; });
+    });
+    group.querySelector('.course-fee-remove').addEventListener('click', () => {
+      group.remove();
+      calculateInvoiceTotals();
+    });
+    group.append(...rows);
+    return group;
+  }
+
+  function renderSavedItems(container, items) {
+    for (let index = 0; index < items.length;) {
+      const item = items[index];
+      const description = item.description ?? '';
+      const courseName = description.slice(0, description.lastIndexOf(' — '));
+      const candidates = items.slice(index, index + 3);
+      // Keep partial breakups and rows with distinct saved admission IDs individually editable.
+      const completeGroup = item.component_key && candidates.length === 3
+        && new Set(candidates.map(line => line.component_key)).size === 3
+        && candidates.every(line => line.component_key && line.course_id === item.course_id
+          && (line.admission_id ?? '') === (item.admission_id ?? '')
+          && line.description?.slice(0, line.description.lastIndexOf(' — ')) === courseName);
+      if (completeGroup) {
+        container.appendChild(createCourseFeeGroup(courseName, candidates));
+        index += candidates.length;
+      } else {
+        container.appendChild(createItemRow(item));
+        index += 1;
+      }
+    }
   }
 
   // Add item row
@@ -1438,16 +1683,15 @@
     const selected = selectEl.selectedOptions[0];
     const components = courseFeeComponents[selectEl.value];
     if (components?.length) {
-      const feeGroup = {};
       const admissionId = row.querySelector('[name="item_admission_id[]"]').value;
-      const fees = components.map(component => createItemRow({
+      const fees = components.map(component => ({
         ...component,
         course_id: selectEl.value,
         unit_price: component.amount,
         line_total: component.amount,
         admission_id: admissionId
-      }, feeGroup));
-      row.replaceWith(...fees);
+      }));
+      row.replaceWith(createCourseFeeGroup(selected.dataset.name, fees));
       selectEl.tomselect?.destroy();
       calculateInvoiceTotals();
       return;
@@ -1772,10 +2016,7 @@
     // Load existing items in edit mode
     if (editModeData.items && editModeData.items.length > 0) {
       const container = document.getElementById('itemsContainer');
-      editModeData.items.forEach(item => {
-        const row = createItemRow(item);
-        container.appendChild(row);
-      });
+      renderSavedItems(container, editModeData.items);
     } else if (document.querySelectorAll('.item-row').length === 0) {
       addItemRow();
     }
