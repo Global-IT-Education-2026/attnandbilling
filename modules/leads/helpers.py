@@ -1,4 +1,5 @@
 from typing import Optional, Tuple
+from db import MySQLConnectionWrapper
 
 
 def can_access_lead(user_id: int, role: str, lead_assigned_to_id: Optional[int]) -> bool:
@@ -13,7 +14,8 @@ def can_access_lead(user_id: int, role: str, lead_assigned_to_id: Optional[int])
     return int(user_id or 0) == int(lead_assigned_to_id)
 
 
-def get_lead_or_404_with_access(conn, lead_id: int, session_obj, include_deleted: bool = False) -> Tuple[Optional[object], Optional[str]]:
+def get_lead_or_404_with_access(conn, lead_id: int, session_obj, include_deleted: bool = False,
+                               *, for_update: bool = False) -> Tuple[Optional[object], Optional[str]]:
     """
     Fetch a lead by ID and verify assignment-based access.
 
@@ -29,16 +31,15 @@ def get_lead_or_404_with_access(conn, lead_id: int, session_obj, include_deleted
         return None, "forbidden"
     cur = conn.cursor()
 
-    if include_deleted:
-        cur.execute(
-            "SELECT * FROM leads WHERE id = ? AND institute_id = ?",
-            (lead_id, current_institute_id),
-        )
-    else:
-        cur.execute(
-            "SELECT * FROM leads WHERE id = ? AND institute_id = ? AND is_deleted = 0",
-            (lead_id, current_institute_id),
-        )
+    query = "SELECT * FROM leads WHERE id = ? AND institute_id = ?"
+    if not include_deleted:
+        query += " AND is_deleted = 0"
+    if for_update:
+        if isinstance(conn, MySQLConnectionWrapper):
+            query += " FOR UPDATE"
+        else:
+            cur.execute("BEGIN IMMEDIATE")
+    cur.execute(query, (lead_id, current_institute_id))
 
     lead = cur.fetchone()
     if not lead:

@@ -750,6 +750,9 @@ def init_db():
         )
     """)
 
+    add_column_if_not_exists(cur, "leads", "next_followup_time", "TEXT")
+    add_column_if_not_exists(cur, "followups", "next_followup_time", "TEXT")
+
     # ---------- STUDENTS ----------
     cur.execute("""
         CREATE TABLE IF NOT EXISTS students (

@@ -1,6 +1,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
+import json
 import sqlite3
 
 import pytest
@@ -37,13 +38,17 @@ def crm_web(tmp_path, monkeypatch):
             CREATE TABLE leads (id INTEGER PRIMARY KEY, institute_id INTEGER, branch_id INTEGER,
                 assigned_to_id INTEGER, name TEXT, phone TEXT, whatsapp TEXT, is_deleted INTEGER, status TEXT,
                 stage TEXT, next_followup_date TEXT, last_contact_date TEXT, followup_count INTEGER, updated_at TEXT,
-                gender TEXT, age INTEGER, education_status TEXT, stream TEXT, institute_name TEXT, career_goal TEXT,
+                lost_reason TEXT, gender TEXT, age INTEGER, education_status TEXT, stream TEXT,
+                institute_name TEXT, career_goal TEXT,
                 interested_courses TEXT, lead_source TEXT, decision_maker TEXT, parent_discussion_status TEXT,
                 visit_status TEXT, lead_location TEXT, start_timeframe TEXT, lead_score INTEGER, notes TEXT,
-                created_at TEXT);
+                created_at TEXT, conversion_date TEXT);
             CREATE TABLE followups (id INTEGER PRIMARY KEY, institute_id INTEGER DEFAULT 1,
                 lead_id INTEGER, user_id INTEGER, method TEXT, outcome TEXT, note TEXT,
                 next_followup_date TEXT, created_at TEXT);
+            CREATE TABLE activity_logs (id INTEGER PRIMARY KEY, institute_id INTEGER, user_id INTEGER,
+                branch_id INTEGER, action_type TEXT, module_name TEXT, record_id INTEGER,
+                description TEXT, created_at TEXT);
             CREATE TABLE students (id INTEGER, institute_id INTEGER);
             CREATE TABLE batches (id INTEGER, institute_id INTEGER, branch_id INTEGER);
             CREATE TABLE attendance_records (id INTEGER, student_id INTEGER, batch_id INTEGER, branch_id INTEGER);
@@ -79,6 +84,9 @@ def crm_web(tmp_path, monkeypatch):
     monkeypatch.setattr(leads, "render_template", lambda name, **context: jsonify({
         "courses": [row["course_name"] for row in context.get("active_courses", [])],
         "leads": [row["name"] for row in context.get("leads", [])],
+        "accountability": context.get("accountability"),
+        "exceptions": [row["label"] for row in context.get("exceptions", [])],
+        "slot_options": bool(context.get("followup_slots")),
     }))
     monkeypatch.setattr(reports, "render_template", lambda name, **context: jsonify(context["stats"]))
     app.register_blueprint(core.core_bp)
@@ -345,3 +353,187 @@ def test_overdue_days_use_ist_date_at_midnight():
     lead = {"next_followup_date": (day - timedelta(days=3)).isoformat(), "stage": "Interested"}
     assert lead_services.enrich_lead_for_crm(lead, today=day)["overdue_days"] == 3
     assert lead_services.enrich_lead_for_crm({**lead, "stage": "Lost"}, today=day)["overdue_days"] == 0
+
+
+def test_owner_accountability_and_drilldown_use_matching_ist_cohorts(crm_web, monkeypatch):
+    client, connect, _ = crm_web
+    now = datetime.fromisoformat("2026-12-31T00:45:00+05:30")
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.astimezone().replace(tzinfo=None)
+
+    monkeypatch.setattr(leads, "datetime", FixedClock)
+    just_old_enough = (now - timedelta(hours=24)).astimezone().replace(tzinfo=None).isoformat()
+    with closing(connect()) as conn:
+        conn.execute("UPDATE leads SET created_at = ?, followup_count = NULL WHERE id = 1", (just_old_enough,))
+        conn.execute("UPDATE leads SET created_at = '2026-12-28T15:00:00+05:30' WHERE id = 5")
+        conn.executescript("""
+            INSERT INTO leads (id, institute_id, assigned_to_id, name, stage, status, is_deleted, created_at)
+            VALUES (6,2,11,'Offset old','New Lead','active',0,'2026-12-29T19:14:59+00:00'),
+                   (7,2,11,'Offset recent','New Lead','active',0,'2026-12-30T00:45:01+05:30'),
+                   (8,1,20,'Other tenant','New Lead','active',0,'2026-12-28T11:00:00+05:30');
+            INSERT INTO followups (institute_id, lead_id, user_id, outcome, created_at)
+            VALUES (2,5,11,'Call Later','2026-12-28T10:00:00+00:00'),
+                   (2,5,11,'Call Later','2026-12-30T18:29:59+00:00'),
+                   (2,5,11,'Call Later','2026-12-30T18:30:00+00:00'),
+                   (2,5,11,'Connected','2026-12-31T00:15:00+05:30'),
+                   (1,5,20,'Call Later','2026-12-28T14:30:00+05:30'),
+                   (1,8,20,'Call Later','2026-12-31T00:30:00+05:30');
+        """)
+
+    response = client.get("/leads/")
+    assert response.status_code == 200
+    totals = response.json["accountability"]["totals"]
+    assert totals == {"untouched": 2, "response": 30.0, "overdue": 2, "calls": 2, "rescheduled": 1}
+    by_user = {user_id: metrics for user_id, _, metrics in response.json["accountability"]["users"]}
+    assert by_user[11] == {"untouched": 2, "response": None, "overdue": 1, "calls": 2, "rescheduled": 0}
+    assert by_user[10]["rescheduled"] == 1
+    assert 20 not in by_user
+    assert set(client.get("/leads/list?accountability=untouched&accountability_user=11").json["leads"]) == {
+        "Own lead", "Offset old",
+    }
+    assert client.get("/leads/list?accountability=calls&accountability_user=11").json["leads"] == ["Admin lead"]
+    assert client.get("/leads/list?accountability=rescheduled&accountability_user=20").json["leads"] == []
+    assert client.get("/leads/reports").json["accountability"]["totals"] == totals
+
+
+def test_owner_exception_feed_and_drilldown_require_fresh_admin(crm_web):
+    client, connect, _ = crm_web
+    now = datetime.now(lead_services.IST)
+    with closing(connect()) as conn:
+        for tenant, lead_id, action, description, age in [
+            (2, 1, "lead_deleted", "fixture", 1),
+            (2, 1, "lead_edited", '{"changes":{"stage":{"old":"Demo","new":"Interested"}}}', 2),
+            (2, 1, "lead_edited", '{"changes":{"stage":{"old":"New Lead","new":"Contacted"}}}', 2),
+            (2, 1, "lead_restored", "expired", 8),
+            (1, 2, "lead_reassigned", "foreign", 1),
+        ]:
+            conn.execute("""
+                INSERT INTO activity_logs (institute_id, module_name, record_id, action_type, description, created_at)
+                VALUES (?, 'leads', ?, ?, ?, ?)
+            """, (tenant, lead_id, action, description, (now - timedelta(days=age)).isoformat()))
+        conn.commit()
+
+    assert client.get("/leads/").json["exceptions"] == ["Lead deleted", "Stage rolled back"]
+    with client.session_transaction() as state:
+        state.update(user_id=11, role="staff")
+    response = client.get("/leads/")
+    assert response.json["exceptions"] == []
+    assert response.json["accountability"] is None
+    assert client.get("/leads/list?accountability=calls&accountability_user=10").status_code == 403
+    assert client.get("/leads/reports").status_code == 403
+    with client.session_transaction() as state:
+        state.update(user_id=10, role="admin")
+    with closing(connect()) as conn:
+        conn.execute("UPDATE institute_memberships SET is_active = 0 WHERE user_id = 10")
+        conn.commit()
+    assert client.get("/leads/").status_code == 403
+
+
+def test_initial_notes_are_locked_and_admin_changes_are_redacted(crm_web, capture_fields):
+    client, connect, token = crm_web
+    with closing(connect()) as conn:
+        conn.execute("UPDATE leads SET notes = 'Initial fixture', stage = 'Demo' WHERE id = 1")
+        conn.commit()
+    with client.session_transaction() as state:
+        state.update(user_id=11, role="staff")
+    data = {"csrf_token": token, **capture_fields, "branch_id": 3,
+            "notes": "replacement fixture", "stage": "Contacted"}
+    assert client.post("/leads/1/edit", data=data).status_code == 403
+    with closing(connect()) as conn:
+        assert conn.execute("SELECT notes FROM leads WHERE id = 1").fetchone()[0] == "Initial fixture"
+        assert conn.execute("SELECT COUNT(*) FROM activity_logs").fetchone()[0] == 0
+
+    with client.session_transaction() as state:
+        state.update(user_id=10, role="admin")
+    assert client.post("/leads/1/edit", data=data).status_code == 302
+    assert client.post("/leads/1/edit", data=data).status_code == 302
+    with closing(connect()) as conn:
+        rows = conn.execute("SELECT * FROM activity_logs").fetchall()
+        assert len(rows) == 1
+        row = rows[0]
+        assert (row["institute_id"], row["action_type"], row["record_id"]) == (2, "lead_edited", 1)
+        changes = json.loads(row["description"])["changes"]
+        assert changes["stage"] == {"old": "Demo", "new": "Contacted"}
+        assert changes["notes"] == {"old": "[redacted]", "new": "[redacted]"}
+        assert "status" not in changes and "branch_id" not in changes
+        assert "fixture" not in row["description"]
+    assert "Initial notes edited · Stage rolled back" in client.get("/leads/").json["exceptions"]
+
+
+def test_admin_reassign_and_mark_lost_write_tenant_scoped_audit_diffs(crm_web):
+    client, connect, token = crm_web
+    assert client.post("/leads/1/reassign", data={"csrf_token": token, "assigned_to_id": 20}).status_code == 302
+    assert client.post("/leads/5/reassign", data={"csrf_token": token, "assigned_to_id": 11}).status_code == 302
+    assert client.post("/leads/5/mark-lost", data={
+        "csrf_token": token, "lost_reason": "No Response", "lost_note": "private fixture",
+    }).location.endswith("#followup-form")
+    assert client.post("/leads/5/mark-lost", data={
+        "csrf_token": token, "lost_reason": "No Response",
+    }).status_code == 302
+    with closing(connect()) as conn:
+        rows = conn.execute("SELECT * FROM activity_logs ORDER BY id").fetchall()
+        assert [(r["institute_id"], r["record_id"], r["action_type"]) for r in rows] == [
+            (2, 5, "lead_reassigned"), (2, 5, "lead_marked_lost"),
+        ]
+        assert json.loads(rows[0]["description"])["changes"] == {
+            "assigned_to_id": {"old": "Own admin", "new": "Own staff"}
+        }
+        changes = json.loads(rows[1]["description"])["changes"]
+        assert changes == {
+            "stage": {"old": "Contacted", "new": "Lost"},
+            "status": {"old": "active", "new": "lost"},
+            "lost_reason": {"old": None, "new": "No Response"},
+            "next_followup_date": {"old": "2026-12-28", "new": None},
+        }
+
+
+def test_quick_complete_stage_rollback_reaches_owner_feed(crm_web):
+    client, connect, token = crm_web
+    with closing(connect()) as conn:
+        conn.execute("UPDATE leads SET stage = 'Demo' WHERE id = 1")
+        conn.commit()
+    assert client.post("/leads/followups/complete", data={
+        "csrf_token": token, "lead_id": 1, "stage": "Interested", "next_followup_date": "2030-01-02",
+    }).status_code == 302
+    assert client.get("/leads/").json["exceptions"] == ["Stage rolled back"]
+
+
+@pytest.mark.parametrize("with_columns", [False, True])
+def test_optional_followup_time_on_capture_and_both_save_paths(crm_web, capture_fields, with_columns):
+    client, connect, token = crm_web
+    if with_columns:
+        with closing(connect()) as conn:
+            conn.executescript("""
+                ALTER TABLE leads ADD COLUMN next_followup_time TEXT;
+                ALTER TABLE followups ADD COLUMN next_followup_time TEXT;
+            """)
+    assert client.get("/leads/new").json["slot_options"] is with_columns
+    response = client.post("/leads/new", data={
+        "csrf_token": token, **capture_fields, "next_followup_time": "morning",
+    })
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        lead = dict(conn.execute("SELECT * FROM leads ORDER BY id DESC LIMIT 1").fetchone())
+        assert lead.get("next_followup_time") == ("morning" if with_columns else None)
+    for route, time_value, slot, expected in [
+        (f"/leads/{lead['id']}/followups/new", "15:30", "afternoon", "15:30"),
+        ("/leads/followups/complete", "", "evening", "evening"),
+        ("/leads/followups/complete", "", "", None),
+    ]:
+        response = client.post(route, data={
+            "csrf_token": token, "lead_id": lead["id"], "next_followup_date": "2030-01-02",
+            "next_followup_exact": time_value, "next_followup_time": slot,
+            "mode": "reschedule" if slot == "evening" else "complete", "outcome": "Connected",
+        })
+        assert response.status_code == 302
+        with closing(connect()) as conn:
+            saved_lead = dict(conn.execute("SELECT * FROM leads WHERE id = ?", (lead["id"],)).fetchone())
+            history = dict(conn.execute("SELECT * FROM followups ORDER BY id DESC LIMIT 1").fetchone())
+            assert saved_lead["next_followup_date"] == history["next_followup_date"] == "2030-01-02"
+            assert saved_lead.get("next_followup_time") == history.get("next_followup_time") == (
+                expected if with_columns else None
+            )
+            assert history["outcome"] == ("Call Later" if slot == "evening" else "Connected")

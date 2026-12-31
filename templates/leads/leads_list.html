@@ -147,6 +147,30 @@
 {% endblock %}
 
 {% block content %}
+{% if owner_drilldown %}
+  <section class="card">
+    <div class="card-header d-flex flex-wrap justify-content-between gap-2">
+      <h1 class="h6 mb-0">{{ drilldown_title }}</h1>
+      <a class="small" href="{{ url_for('leads.leads_list') }}">All Leads</a>
+    </div>
+    <ul class="list-group list-group-flush">
+      {% for lead in leads %}
+        <li class="list-group-item d-flex flex-wrap justify-content-between gap-2 text-break">
+          {% if lead.is_deleted %}
+            <a href="{{ url_for('leads.deleted_leads', lead_id=lead.id) }}">{{ lead.name }}</a>
+          {% else %}
+            <a href="{{ url_for('leads.lead_detail', lead_id=lead.id) }}">{{ lead.name }}</a>
+          {% endif %}
+          {% if owner_drilldown == 'response' %}<span>{{ lead.metric_value }} min</span>
+          {% elif owner_drilldown == 'calls' %}<span>{{ lead.metric_value }} logged</span>
+          {% elif owner_drilldown == 'overdue' %}<span>{{ lead.next_followup_date }}</span>{% endif %}
+        </li>
+      {% else %}
+        <li class="list-group-item text-muted">No matching leads.</li>
+      {% endfor %}
+    </ul>
+  </section>
+{% else %}
 
 <!-- Header -->
 <div class="d-flex justify-content-between align-items-center mb-3 leads-header">
@@ -595,4 +619,5 @@
     document.getElementById('filterForm').submit();
   }
 </script>
+{% endif %}
 {% endblock %}

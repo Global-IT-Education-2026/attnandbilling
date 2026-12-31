@@ -88,7 +88,7 @@
               {% if activity.action_type == 'lead_created' %}bg-success
               {% elif activity.action_type == 'stage_changed' %}bg-info
               {% elif activity.action_type == 'lead_converted' %}bg-primary
-              {% elif activity.action_type == 'lead_lost' %}bg-danger
+              {% elif activity.action_type in ('lead_lost', 'lead_marked_lost') %}bg-danger
               {% elif activity.action_type == 'followup_added' %}bg-warning text-dark
               {% elif activity.action_type == 'lead_edited' %}bg-secondary
               {% elif activity.action_type == 'lead_reassigned' %}bg-dark
@@ -98,7 +98,7 @@
           </td>
 
           <td>
-            <small>{{ activity.description }}</small>
+            <small>{{ activity.description | activity_description(activity.action_type) }}</small>
           </td>
         </tr>
         {% endfor %}

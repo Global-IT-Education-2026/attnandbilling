@@ -234,7 +234,7 @@
             </td>
             {% endif %}
             <td class="col-due">
-              <div>{{ due_date or '-' }}</div>
+              <div>{{ due_date or '-' }}{% if selected_tab != 'completed' and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
               {% if due_status == 'due-overdue' %}<span class="due-badge due-overdue">{{ l.overdue_days }}d late</span>{% endif %}
             </td>
             <td class="col-note"><div class="last-note" title="{{ note_text }}">{{ note_text }}</div></td>
@@ -254,13 +254,13 @@
                   <button type="button" class="fu-btn fu-complete"
                           data-mode="complete" data-lead-id="{{ lead_id }}"
                           data-lead-name="{{ lead_name }}"
-                          data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
+                          data-next-followup="{{ l.next_followup_date or '' }}" data-next-followup-time="{{ l.next_followup_time or '' }}" data-stage="{{ stage_text }}"
                           data-bs-toggle="modal" data-bs-target="#quickCompleteModal"
                           title="Complete">&#10003;</button>
                   <button type="button" class="fu-btn fu-reschedule"
                           data-mode="reschedule" data-lead-id="{{ lead_id }}"
                           data-lead-name="{{ lead_name }}"
-                          data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
+                          data-next-followup="{{ l.next_followup_date or '' }}" data-next-followup-time="{{ l.next_followup_time or '' }}" data-stage="{{ stage_text }}"
                           data-bs-toggle="modal" data-bs-target="#quickCompleteModal"
                           title="Reschedule">&#128197;</button>
                 {% endif %}
@@ -378,7 +378,7 @@
         {% endif %}
       </div>
       <div class="mt-2 text-muted" style="font-size:13px;">{{ lead_phone or '-' }}</div>
-      <div class="mt-1 text-muted" style="font-size:12px;">{{ 'Done at' if selected_tab == 'completed' else 'Due' }}: {{ l.next_followup_date if selected_tab != 'completed' else l.followup_created_at_display }}</div>
+      <div class="mt-1 text-muted" style="font-size:12px;">{{ 'Done at' if selected_tab == 'completed' else 'Due' }}: {{ l.next_followup_date if selected_tab != 'completed' else l.followup_created_at_display }}{% if selected_tab != 'completed' and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
       {% if card_state == 'overdue' %}<span class="due-badge due-overdue">{{ l.overdue_days }}d late</span>{% endif %}
       <div class="mt-1" style="font-size:12px; color:#475569;">Last note: {{ note_text }}</div>
       <div class="mt-2 d-flex gap-1 flex-wrap">
@@ -393,7 +393,7 @@
                   data-mode="complete"
                   data-lead-id="{{ lead_id }}"
                   data-lead-name="{{ lead_name }}"
-                  data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
+                  data-next-followup="{{ l.next_followup_date or '' }}" data-next-followup-time="{{ l.next_followup_time or '' }}" data-stage="{{ stage_text }}"
                   data-bs-toggle="modal" data-bs-target="#quickCompleteModal">
             Complete
           </button>
@@ -401,7 +401,7 @@
                   data-mode="reschedule"
                   data-lead-id="{{ lead_id }}"
                   data-lead-name="{{ lead_name }}"
-                  data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
+                  data-next-followup="{{ l.next_followup_date or '' }}" data-next-followup-time="{{ l.next_followup_time or '' }}" data-stage="{{ stage_text }}"
                   data-bs-toggle="modal" data-bs-target="#quickCompleteModal">
             Reschedule
           </button>
@@ -491,6 +491,8 @@
             <input type="date" class="form-control" name="next_followup_date" id="qcNextDate" required>
             {% set date_input_id = 'qcNextDate' %}
             {% include 'leads/_date_shortcuts.html' %}
+            {% set time_prefix = 'qcNext' %}
+            {% include 'leads/_followup_time.html' %}
           </div>
 
           <div>
@@ -561,11 +563,25 @@
     document.getElementById('qcLeadId').value = leadId;
     document.getElementById('qcLeadName').textContent = 'Lead: ' + leadName;
     document.getElementById('qcNextDate').value = nextDate;
+    var slot = document.getElementById('qcNextSlot');
+    var exact = document.getElementById('qcNextExact');
+    if (slot && exact) {
+      var nextTime = btn.dataset.nextFollowupTime || '';
+      if (/^\d{2}:\d{2}$/.test(nextTime)) {
+        exact.value = nextTime;
+      } else {
+        slot.value = nextTime;
+        if (slot.selectedIndex < 0) slot.value = '';
+      }
+    }
     const stage = document.getElementById('qcStage');
     stage.value = btn.dataset.stage;
     if (stage.selectedIndex === -1) stage.selectedIndex = 0;
 
     var isReschedule = mode === 'reschedule';
+    var outcome = document.getElementById('qcOutcome');
+    outcome.disabled = isReschedule;
+    outcome.parentElement.hidden = isReschedule;
     document.getElementById('qcTitle').textContent = isReschedule ? 'Reschedule Follow-up' : 'Complete Follow-up';
     document.getElementById('qcSubmitBtn').textContent = isReschedule ? 'Reschedule' : 'Complete';
   });

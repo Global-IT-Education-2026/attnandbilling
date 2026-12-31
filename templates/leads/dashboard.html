@@ -112,6 +112,36 @@
   </div>
 </div>
 
+{% set accountability_title = 'Owner Accountability' %}
+{% include 'leads/_accountability.html' %}
+
+{% if accountability %}
+  <section class="card mb-3">
+    <div class="card-header d-flex flex-wrap justify-content-between gap-2">
+      <h2 class="h6 mb-0">Owner Exceptions · Last 7 Days</h2>
+      <a class="small" href="{{ url_for('leads.activity_log') }}">Activity Log</a>
+    </div>
+    <ul class="list-group list-group-flush">
+      {% for event in exceptions %}
+        <li class="list-group-item small d-flex flex-wrap justify-content-between gap-1 text-break">
+          <span>{{ event.label }}
+            {% if event.lead_id %}
+              {% if event.is_deleted %}
+                <a href="{{ url_for('leads.deleted_leads', lead_id=event.lead_id) }}">{{ event.name }}</a>
+              {% else %}
+                <a href="{{ url_for('leads.lead_detail', lead_id=event.lead_id) }}">{{ event.name }}</a>
+              {% endif %}
+            {% endif %}
+          </span>
+          <time class="text-muted" datetime="{{ event.timestamp.isoformat() }}">{{ event.timestamp.strftime('%d %b, %H:%M') }} IST</time>
+        </li>
+      {% else %}
+        <li class="list-group-item small text-muted">No exceptions in the last 7 days.</li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
 <div class="row g-2 mb-3">
   <div class="col-6 col-lg-3">
     <a href="{{ url_for('leads.leads_list', followup_due='overdue') }}" class="text-decoration-none">
@@ -254,7 +284,7 @@
           <div class="action-item">
             <div class="name">{{ l.name }} {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
             <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
-            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
+            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}{% if l.next_followup_date and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
             <div class="quick-actions">
               <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
               {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
@@ -279,7 +309,7 @@
           <div class="action-item">
             <div class="name">{{ l.name }} {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
             <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
-            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
+            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}{% if l.next_followup_date and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
             <div class="quick-actions">
               <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
               {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
@@ -307,7 +337,7 @@
           <div class="action-item">
             <div class="name">{{ l.name }} <span class="badge bg-danger ms-1">{{ l.lead_score }}</span> {% if l.overdue_days %}<span class="badge bg-danger">{{ l.overdue_days }}d late</span>{% endif %}</div>
             <div class="meta">{{ l.phone or '-' }} | {{ l.interested_courses or 'N/A' }}</div>
-            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}</div>
+            <div class="meta">Owner: {{ l.owner_name or l.owner_username or 'Unassigned' }} | Next: {{ l.next_followup_date or '-' }}{% if l.next_followup_date and l.next_followup_time %} · {{ l.next_followup_time | followup_time_label }}{% endif %}</div>
             <div class="quick-actions">
               <a href="tel:{{ l.phone }}" class="btn btn-sm btn-outline-primary">Call</a>
               {% if wa_url %}<a href="{{ wa_url }}" rel="noopener noreferrer" target="_blank" class="btn btn-sm btn-outline-success">WhatsApp</a>{% endif %}
