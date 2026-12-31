@@ -1,4 +1,6 @@
 from contextlib import closing
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 import sqlite3
 
 import pytest
@@ -7,7 +9,7 @@ from flask_wtf import CSRFProtect
 from flask_wtf.csrf import generate_csrf
 
 from modules.core import routes as core
-from modules.leads import routes as leads
+from modules.leads import routes as leads, services as lead_services
 from modules.leads.services import followup_reminder_counts
 from modules.reports import routes as reports
 from services import tenant_context
@@ -34,7 +36,11 @@ def crm_web(tmp_path, monkeypatch):
             CREATE TABLE courses (id INTEGER, institute_id INTEGER, is_active INTEGER, course_name TEXT);
             CREATE TABLE leads (id INTEGER PRIMARY KEY, institute_id INTEGER, branch_id INTEGER,
                 assigned_to_id INTEGER, name TEXT, phone TEXT, whatsapp TEXT, is_deleted INTEGER, status TEXT,
-                stage TEXT, next_followup_date TEXT, last_contact_date TEXT, followup_count INTEGER, updated_at TEXT);
+                stage TEXT, next_followup_date TEXT, last_contact_date TEXT, followup_count INTEGER, updated_at TEXT,
+                gender TEXT, age INTEGER, education_status TEXT, stream TEXT, institute_name TEXT, career_goal TEXT,
+                interested_courses TEXT, lead_source TEXT, decision_maker TEXT, parent_discussion_status TEXT,
+                visit_status TEXT, lead_location TEXT, start_timeframe TEXT, lead_score INTEGER, notes TEXT,
+                created_at TEXT);
             CREATE TABLE followups (id INTEGER PRIMARY KEY, institute_id INTEGER DEFAULT 1,
                 lead_id INTEGER, user_id INTEGER, method TEXT, outcome TEXT, note TEXT,
                 next_followup_date TEXT, created_at TEXT);
@@ -47,7 +53,8 @@ def crm_web(tmp_path, monkeypatch):
                 (11,2,'staff',1), (20,1,'institute_admin',1);
             INSERT INTO branches VALUES (3,2,1,'Own branch','B3'),(8,1,1,'Foreign branch','B8');
             INSERT INTO courses VALUES (3,2,1,'Own course'),(8,1,1,'Foreign course'),(9,2,0,'Inactive');
-            INSERT INTO leads VALUES
+            INSERT INTO leads (id, institute_id, branch_id, assigned_to_id, name, phone, whatsapp,
+                is_deleted, status, stage, next_followup_date, last_contact_date, followup_count, updated_at) VALUES
                 (1,2,3,11,'Own lead','111','111',0,'active','New Lead','2026-12-27',NULL,0,NULL),
                 (2,1,8,20,'Foreign lead','222','222',0,'active','New Lead','2026-12-28',NULL,0,NULL),
                 (3,1,8,20,'Foreign deleted','333','333',1,'active','New Lead','2026-12-28',NULL,0,NULL),
@@ -65,6 +72,7 @@ def crm_web(tmp_path, monkeypatch):
     tenant = tenant_context.TenantContext(2, "Test institute", "Test", "test", "active",
                                           "Asia/Kolkata", "en", "INR", "localhost", "domain")
     monkeypatch.setattr(tenant_context, "get_current_tenant", lambda: tenant)
+    monkeypatch.setattr(lead_services, "get_current_tenant", lambda: tenant)
     for module in (leads, reports, core):
         monkeypatch.setattr(module, "get_conn", connect)
     monkeypatch.setattr(leads, "log_activity", lambda **kwargs: None)
@@ -123,11 +131,16 @@ def test_create_and_edit_refuse_foreign_inactive_or_malformed_branch(crm_web, br
 def test_followup_persists_institute_and_keeps_csrf(crm_web):
     client, connect, token = crm_web
     assert client.post("/leads/1/followups/new").status_code == 400
-    response = client.post("/leads/1/followups/new", data={"csrf_token": token, "note": "Synthetic follow-up"})
+    response = client.post("/leads/1/followups/new", data={
+        "csrf_token": token, "note": "Synthetic follow-up", "next_followup_date": "2030-01-02",
+    })
     assert response.status_code == 302
     with closing(connect()) as conn:
         assert tuple(conn.execute("SELECT institute_id,lead_id,note FROM followups").fetchone()) == (
             2, 1, "Synthetic follow-up"
+        )
+        assert tuple(conn.execute("SELECT stage, next_followup_date, followup_count FROM leads WHERE id = 1").fetchone()) == (
+            "Contacted", "2030-01-02", 1,
         )
         assert conn.execute("SELECT followup_count FROM leads WHERE id=1").fetchone()[0] == 1
 
@@ -159,3 +172,176 @@ def test_attendance_overview_requires_agreeing_student_branch_and_batch_ownershi
     with client.session_transaction() as state:
         state.update(user_id=11, role="staff")
     assert client.get("/reports/").status_code == 302
+
+
+@pytest.fixture
+def capture_fields():
+    # Reserved-style synthetic fixtures, with no names or contact details from production.
+    return {"name": "Fixture 01", "phone": "9000000000", "interested_courses": "Own course",
+            "lead_source": "Referral"}
+
+
+def test_quick_capture_sets_ist_defaults_and_branch(crm_web, capture_fields, monkeypatch):
+    client, connect, token = crm_web
+    with closing(connect()) as conn:
+        conn.execute("UPDATE users SET can_view_all_branches = 0 WHERE id = 11")
+        conn.commit()
+    with client.session_transaction() as state:
+        state.update(user_id=11, role="staff")
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            utc = datetime.fromisoformat("2026-12-31T20:00:00+00:00")
+            return utc.astimezone(tz) if tz else utc.replace(tzinfo=None)
+
+    monkeypatch.setattr(leads, "datetime", FixedDateTime)
+
+    response = client.post("/leads/new", data={"csrf_token": token, **capture_fields})
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT * FROM leads WHERE name = ?", (capture_fields["name"],)).fetchone()
+        assert row["branch_id"] == 3 and row["institute_id"] == 2
+        assert row["whatsapp"] == row["phone"] == capture_fields["phone"]
+        assert row["last_contact_date"] == row["next_followup_date"] == "2027-01-01"
+        assert (row["stage"], row["decision_maker"], row["parent_discussion_status"], row["visit_status"]) == (
+            "New Lead", "Self", "Pending", "Not Visited",
+        )
+        assert row["gender"] is row["age"] is row["education_status"] is row["career_goal"] is None
+        assert row["lead_score"] == lead_services.compute_lead_score({"lead_source": "Referral"}) == 25
+
+
+@pytest.mark.parametrize("missing", ["name", "phone", "interested_courses", "lead_source"])
+def test_quick_capture_requires_each_core_field(crm_web, capture_fields, missing):
+    client, connect, token = crm_web
+    del capture_fields[missing]
+    response = client.post("/leads/new", data={"csrf_token": token, **capture_fields})
+    assert response.status_code == 200
+    with closing(connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0] == 5
+
+
+def test_capture_course_choices_are_institute_scoped(crm_web, capture_fields):
+    client, connect, token = crm_web
+    response = client.post("/leads/new", data={
+        "csrf_token": token, **capture_fields, "interested_courses": "Foreign course",
+    })
+    assert response.status_code == 200
+    with closing(connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0] == 5
+
+
+@pytest.mark.parametrize("whatsapp", ["", "8000000000"])
+def test_quick_capture_keeps_whatsapp_override(crm_web, capture_fields, whatsapp):
+    client, connect, token = crm_web
+    response = client.post("/leads/new", data={
+        "csrf_token": token, **capture_fields, "same_as_phone": "0", "whatsapp": whatsapp,
+    })
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT whatsapp FROM leads WHERE name = ?", (capture_fields["name"],)).fetchone()
+        assert row["whatsapp"] == (whatsapp or None)
+
+
+def test_edit_accepts_blank_optional_values(crm_web, capture_fields):
+    client, connect, token = crm_web
+    response = client.post("/leads/new", data={"csrf_token": token, **capture_fields, "notes": "Fixture notes"})
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        lead_id = conn.execute("SELECT MAX(id) FROM leads").fetchone()[0]
+    response = client.post(f"/leads/{lead_id}/edit", data={
+        "csrf_token": token, **capture_fields, "whatsapp": "", "age": "", "notes": "Fixture notes",
+    })
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT whatsapp, age, notes, lead_score FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        assert tuple(row) == (None, None, "Fixture notes", 25)
+
+
+@pytest.mark.parametrize("number", ["9000000000", "+919000000000", "919000000000",
+                                    "09000000000", "+91 90000-00000"])
+def test_whatsapp_normalizes_and_uses_tenant_brand(crm_web, number):
+    lead = {"whatsapp": number, "phone": "8000000000", "stage": "New Lead",
+            "interested_courses": "Course & Practice"}
+    url = lead_services.whatsapp_link(lead)
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc, parts.path) == ("https", "wa.me", "/919000000000")
+    assert "%26" in parts.query
+    assert parse_qs(parts.query)["text"] == ["Hi! This is Test. Thanks for your interest in Course & Practice. How can we help?"]
+
+
+@pytest.mark.parametrize("number", ["", "001", "1234567890", "12345678901234"])
+def test_whatsapp_invalid_numbers_omit_link(crm_web, number):
+    assert lead_services.whatsapp_link({"phone": number}) == ""
+
+
+def test_whatsapp_uses_phone_and_request_tenant(crm_web, monkeypatch):
+    monkeypatch.setattr(lead_services, "get_current_tenant", lambda: type("Tenant", (), {"short_name": "Tenant B"})())
+    url = lead_services.whatsapp_link({"phone": "8000000000", "stage": "Visit Scheduled"})
+    assert url.startswith("https://wa.me/918000000000?")
+    message, = parse_qs(urlsplit(url).query)["text"]
+    assert "Tenant B" in message and "confirming your visit" in message
+
+
+@pytest.mark.parametrize("path", ["/leads/followups/complete", "/leads/1/followups/new"])
+@pytest.mark.parametrize("date_value", ["", "2030-02-30"])
+def test_active_followup_requires_valid_date_without_mutation(crm_web, path, date_value):
+    client, connect, token = crm_web
+    response = client.post(path, data={
+        "csrf_token": token, "lead_id": 1, "stage": "Interested", "next_followup_date": date_value,
+    })
+    assert response.status_code == 302
+    with client.session_transaction() as state:
+        assert ("danger", "Enter a valid next follow-up date for an active lead.") in state["_flashes"]
+    with closing(connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM followups").fetchone()[0] == 0
+        assert tuple(conn.execute("SELECT stage, next_followup_date, followup_count FROM leads WHERE id = 1").fetchone()) == (
+            "New Lead", "2026-12-27", 0,
+        )
+
+
+@pytest.mark.parametrize("stage", ["Interested", "Visit Scheduled", "Demo", "Converted", "Lost"])
+def test_quick_complete_accepts_only_active_stages(crm_web, stage):
+    client, connect, token = crm_web
+    response = client.post("/leads/followups/complete", data={
+        "csrf_token": token, "lead_id": 1, "stage": stage, "next_followup_date": "2030-01-02",
+    })
+    assert response.status_code == 302
+    with closing(connect()) as conn:
+        saved = stage in lead_services.EDITABLE_STAGES
+        assert conn.execute("SELECT COUNT(*) FROM followups").fetchone()[0] == int(saved)
+        row = conn.execute("SELECT stage, status, followup_count, next_followup_date FROM leads WHERE id = 1").fetchone()
+        assert tuple(row) == ((stage, "active", 1, "2030-01-02") if saved else ("New Lead", "active", 0, "2026-12-27"))
+
+
+@pytest.mark.parametrize("stale_role", [False, True])
+def test_deactivation_requires_fresh_admin_even_for_assigned_leads(crm_web, stale_role):
+    client, connect, token = crm_web
+    with closing(connect()) as conn:
+        conn.execute("UPDATE leads SET assigned_to_id = 11 WHERE id = 4")
+        conn.commit()
+    with client.session_transaction() as state:
+        state.update(user_id=11, role="admin" if stale_role else "staff")
+    assert client.get("/leads/deleted").status_code == 403
+    for path in ("/leads/1/delete", "/leads/4/restore"):
+        assert client.post(path, data={"csrf_token": token}).status_code == 403
+    with closing(connect()) as conn:
+        assert [row[0] for row in conn.execute("SELECT is_deleted FROM leads WHERE id IN (1,4) ORDER BY id")] == [0, 1]
+
+
+def test_admin_can_deactivate_and_restore_own_institute_lead(crm_web):
+    client, connect, token = crm_web
+    assert client.post("/leads/1/delete").status_code == 400
+    assert client.post("/leads/1/delete", data={"csrf_token": token}).status_code == 302
+    assert "Own lead" in client.get("/leads/deleted").json["leads"]
+    assert client.post("/leads/1/restore").status_code == 400
+    assert client.post("/leads/1/restore", data={"csrf_token": token}).status_code == 302
+    with closing(connect()) as conn:
+        assert conn.execute("SELECT is_deleted FROM leads WHERE id = 1").fetchone()[0] == 0
+
+
+def test_overdue_days_use_ist_date_at_midnight():
+    day = datetime.fromisoformat("2026-12-31T20:00:00+00:00").astimezone(lead_services.IST).date()
+    lead = {"next_followup_date": (day - timedelta(days=3)).isoformat(), "stage": "Interested"}
+    assert lead_services.enrich_lead_for_crm(lead, today=day)["overdue_days"] == 3
+    assert lead_services.enrich_lead_for_crm({**lead, "stage": "Lost"}, today=day)["overdue_days"] == 0

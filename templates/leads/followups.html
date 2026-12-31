@@ -22,10 +22,11 @@
   .stage-badge, .temp-badge {
     font-size: 11px; font-weight: 600;
     border-radius: 6px; padding: 2px 7px;
-    display: inline-block; white-space: nowrap;
+    display: inline-block;
   }
   .stage-new-lead        { background: #e2e8f0; color: #334155; }
   .stage-contacted       { background: #dbeafe; color: #1e40af; }
+  .stage-visit-scheduled, .stage-demo { background: #e0f2fe; color: #0369a1; }
   .stage-interested      { background: #d1fae5; color: #065f46; }
   .stage-counseling-done { background: #fef3c7; color: #92400e; }
   .stage-follow-up       { background: #ede9fe; color: #5b21b6; }
@@ -58,26 +59,20 @@
   }
 
   /* -- Compact desktop table -- */
-  .followups-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .followups-table { font-size: 12.5px; min-width: 780px; }
+  .followups-table { font-size: 12.5px; table-layout: fixed; overflow-wrap: anywhere; }
   .followups-table td,
-  .followups-table th { padding: 6px 8px !important; vertical-align: middle !important; }
+  .followups-table th { padding: 6px !important; vertical-align: middle !important; }
   .followups-table thead th {
-    position: sticky; top: 0; z-index: 4;
     background: #f8f9fa; border-bottom: 2px solid #dee2e6;
     font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: #6c757d;
-    white-space: nowrap;
   }
   .followups-table tbody tr:hover { background: #f0f7ff; }
-  .followups-table .col-lead   { min-width: 130px; }
-  .followups-table .col-phone  { white-space: nowrap; }
-  .followups-table .col-course { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .followups-table .col-stage  { white-space: nowrap; }
-  .followups-table .col-temp   { white-space: nowrap; }
-  .followups-table .col-owner  { white-space: nowrap; }
-  .followups-table .col-due    { white-space: nowrap; }
-  .followups-table .col-note   { max-width: 160px; }
-  .followups-table .col-actions { white-space: nowrap; }
+  .followups-table .col-lead { width: 16%; }
+  .followups-table .col-phone { width: 13%; }
+  .followups-table .col-temp { width: 10%; }
+  .followups-table .col-due { width: 15%; }
+  .followups-table .col-actions { width: 102px; }
+  .mobile-card { overflow-wrap: anywhere; }
 
   /* -- Icon action buttons -- */
   .fu-btn {
@@ -95,7 +90,7 @@
   .fu-btn.fu-reschedule:hover  { background: #e7f0ff; }
   .fu-btn.fu-open  { background: #198754; color: #fff; border-color: #198754; }
   .fu-btn.fu-open:hover  { background: #157347; border-color: #157347; }
-  .actions-cell { display: inline-flex; gap: 3px; align-items: center; }
+  .actions-cell { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
 
   /* -- Last note truncate -- */
   .last-note {
@@ -190,6 +185,7 @@
           {% set lead_id = l.lead_id if selected_tab == 'completed' else l.id %}
           {% set lead_name = l.name or '-' %}
           {% set lead_phone = l.phone or '' %}
+          {% set wa_url = l|whatsapp_link %}
           {% set stage_text = l.stage or 'New Lead' %}
           {% set stage_key = stage_text|lower|replace(' ', '-') %}
           {% set temperature = l.temperature or 'Cold' %}
@@ -198,9 +194,9 @@
           {% set note_text = (l.note if selected_tab == 'completed' else l.last_note) or '-' %}
           {% set due_status = 'due-normal' %}
           {% if selected_tab != 'completed' %}
-            {% if l.next_followup_date and l.next_followup_date < today %}
+            {% if l.overdue_days %}
               {% set due_status = 'due-overdue' %}
-            {% elif l.next_followup_date == today %}
+            {% elif l.followup_status == 'today' %}
               {% set due_status = 'due-today' %}
             {% endif %}
           {% endif %}
@@ -237,13 +233,18 @@
               </span>
             </td>
             {% endif %}
-            <td class="col-due"><span class="due-badge {{ due_status }}">{{ due_date or '-' }}</span></td>
+            <td class="col-due">
+              <div>{{ due_date or '-' }}</div>
+              {% if due_status == 'due-overdue' %}<span class="due-badge due-overdue">{{ l.overdue_days }}d late</span>{% endif %}
+            </td>
             <td class="col-note"><div class="last-note" title="{{ note_text }}">{{ note_text }}</div></td>
             <td class="col-actions">
               <div class="actions-cell">
                 {% if lead_phone %}
                   <a class="fu-btn" href="tel:{{ lead_phone }}" title="Call">&#128222;</a>
-                  <a class="fu-btn" target="_blank" href="https://wa.me/91{{ lead_phone }}" title="WhatsApp">&#128172;</a>
+                {% endif %}
+                {% if wa_url %}
+                  <a class="fu-btn" target="_blank" rel="noopener noreferrer" href="{{ wa_url }}" title="WhatsApp" aria-label="WhatsApp">&#128172;</a>
                 {% endif %}
                 <button type="button" class="fu-btn" style="color: #495057;"
                         data-bs-toggle="collapse" data-bs-target="#details-{{ lead_id }}"
@@ -253,13 +254,13 @@
                   <button type="button" class="fu-btn fu-complete"
                           data-mode="complete" data-lead-id="{{ lead_id }}"
                           data-lead-name="{{ lead_name }}"
-                          data-next-followup="{{ l.next_followup_date or '' }}"
+                          data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
                           data-bs-toggle="modal" data-bs-target="#quickCompleteModal"
                           title="Complete">&#10003;</button>
                   <button type="button" class="fu-btn fu-reschedule"
                           data-mode="reschedule" data-lead-id="{{ lead_id }}"
                           data-lead-name="{{ lead_name }}"
-                          data-next-followup="{{ l.next_followup_date or '' }}"
+                          data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
                           data-bs-toggle="modal" data-bs-target="#quickCompleteModal"
                           title="Reschedule">&#128197;</button>
                 {% endif %}
@@ -330,15 +331,16 @@
     {% set lead_id = l.lead_id if selected_tab == 'completed' else l.id %}
     {% set lead_name = l.name or '-' %}
     {% set lead_phone = l.phone or '' %}
+    {% set wa_url = l|whatsapp_link %}
     {% set stage_text = l.stage or 'New Lead' %}
     {% set stage_key = stage_text|lower|replace(' ', '-') %}
     {% set temperature = l.temperature or 'Cold' %}
     {% set temp_key = temperature|lower %}
     {% set note_text = (l.note if selected_tab == 'completed' else l.last_note) or '-' %}
     {% set card_state = '' %}
-    {% if selected_tab != 'completed' and l.next_followup_date and l.next_followup_date < today %}
+    {% if selected_tab != 'completed' and l.overdue_days %}
       {% set card_state = 'overdue' %}
-    {% elif selected_tab != 'completed' and l.next_followup_date == today %}
+    {% elif selected_tab != 'completed' and l.followup_status == 'today' %}
       {% set card_state = 'today' %}
     {% endif %}
     <div class="mobile-card {{ card_state }} followup-card-item" data-search="{{ (lead_name + ' ' + lead_phone)|lower }}">
@@ -377,18 +379,21 @@
       </div>
       <div class="mt-2 text-muted" style="font-size:13px;">{{ lead_phone or '-' }}</div>
       <div class="mt-1 text-muted" style="font-size:12px;">{{ 'Done at' if selected_tab == 'completed' else 'Due' }}: {{ l.next_followup_date if selected_tab != 'completed' else l.followup_created_at_display }}</div>
+      {% if card_state == 'overdue' %}<span class="due-badge due-overdue">{{ l.overdue_days }}d late</span>{% endif %}
       <div class="mt-1" style="font-size:12px; color:#475569;">Last note: {{ note_text }}</div>
       <div class="mt-2 d-flex gap-1 flex-wrap">
         {% if lead_phone %}
           <a class="btn btn-sm btn-outline-success" href="tel:{{ lead_phone }}">Call</a>
-          <a class="btn btn-sm btn-outline-success" target="_blank" href="https://wa.me/91{{ lead_phone }}">WhatsApp</a>
+        {% endif %}
+        {% if wa_url %}
+          <a class="btn btn-sm btn-outline-success" target="_blank" rel="noopener noreferrer" href="{{ wa_url }}">WhatsApp</a>
         {% endif %}
         {% if selected_tab != 'completed' %}
           <button type="button" class="btn btn-sm btn-primary"
                   data-mode="complete"
                   data-lead-id="{{ lead_id }}"
                   data-lead-name="{{ lead_name }}"
-                  data-next-followup="{{ l.next_followup_date or '' }}"
+                  data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
                   data-bs-toggle="modal" data-bs-target="#quickCompleteModal">
             Complete
           </button>
@@ -396,7 +401,7 @@
                   data-mode="reschedule"
                   data-lead-id="{{ lead_id }}"
                   data-lead-name="{{ lead_name }}"
-                  data-next-followup="{{ l.next_followup_date or '' }}"
+                  data-next-followup="{{ l.next_followup_date or '' }}" data-stage="{{ stage_text }}"
                   data-bs-toggle="modal" data-bs-target="#quickCompleteModal">
             Reschedule
           </button>
@@ -475,8 +480,17 @@
           </div>
 
           <div class="mb-2">
-            <label class="form-label">Next Follow-up Date</label>
-            <input type="date" class="form-control" name="next_followup_date" id="qcNextDate">
+            <label class="form-label" for="qcStage">Stage</label>
+            <select class="form-select" name="stage" id="qcStage" required>
+              {% for stage in editable_stages %}<option value="{{ stage }}">{{ stage }}</option>{% endfor %}
+            </select>
+          </div>
+
+          <div class="mb-2">
+            <label class="form-label" for="qcNextDate">Next Follow-up Date</label>
+            <input type="date" class="form-control" name="next_followup_date" id="qcNextDate" required>
+            {% set date_input_id = 'qcNextDate' %}
+            {% include 'leads/_date_shortcuts.html' %}
           </div>
 
           <div>
@@ -536,6 +550,7 @@
   modal.addEventListener('show.bs.modal', function (event) {
     var btn = event.relatedTarget;
     if (!btn) return;
+    modal.querySelector('form').reset();
 
     var mode = btn.getAttribute('data-mode') || 'complete';
     var leadId = btn.getAttribute('data-lead-id') || '';
@@ -546,6 +561,9 @@
     document.getElementById('qcLeadId').value = leadId;
     document.getElementById('qcLeadName').textContent = 'Lead: ' + leadName;
     document.getElementById('qcNextDate').value = nextDate;
+    const stage = document.getElementById('qcStage');
+    stage.value = btn.dataset.stage;
+    if (stage.selectedIndex === -1) stage.selectedIndex = 0;
 
     var isReschedule = mode === 'reschedule';
     document.getElementById('qcTitle').textContent = isReschedule ? 'Reschedule Follow-up' : 'Complete Follow-up';

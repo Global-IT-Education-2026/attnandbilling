@@ -1,0 +1,11 @@
+<div class="d-flex flex-wrap gap-1 mt-2" role="group" aria-label="Next follow-up date shortcuts">
+  {% for label, day in date_shortcuts %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-date-target="{{ date_input_id }}" data-date="{{ day }}">{{ label }}</button>
+  {% endfor %}
+</div>
+<script>
+  document.currentScript.previousElementSibling.addEventListener('click', function (event) {
+    const button = event.target.closest('button[data-date]');
+    if (button) document.getElementById(button.dataset.dateTarget).value = button.dataset.date;
+  });
+</script>

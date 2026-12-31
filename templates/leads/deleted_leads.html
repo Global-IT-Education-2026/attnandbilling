@@ -41,6 +41,7 @@
           <td><small class="text-muted">{{ l.updated_at or '' }}</small></td>
           <td class="text-end">
             <form method="post" action="{{ url_for('leads.lead_restore', lead_id=l.id) }}" class="d-inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="btn btn-sm btn-success" type="submit" onclick="return confirm('Restore this lead?');">
                 Restore
               </button>

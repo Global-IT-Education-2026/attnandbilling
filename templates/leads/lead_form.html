@@ -3,14 +3,10 @@
 
 {% block extra_css %}
 <style>
-  @media (max-width: 576px) {
-    /* Prevent iOS Safari zoom on input focus */
-    .form-control,
-    .form-select {
-      font-size: 16px !important;
-    }
+  .lead-form .form-control,
+  .lead-form .form-select { font-size: 16px; min-width: 0; }
 
-    /* Full-width action buttons on mobile */
+  @media (max-width: 991.98px) {
     .form-actions-row {
       flex-direction: column;
     }
@@ -19,8 +15,7 @@
       width: 100%;
     }
 
-    /* Reduce card padding */
-    .card.p-3 {
+    .lead-form {
       padding: 12px !important;
     }
   }
@@ -31,15 +26,16 @@
 
 <h5 class="mb-3">{{ 'New Lead' if mode=='create' else 'Edit Lead' }}</h5>
 
-<form method="post" class="card p-3">
+<form method="post" class="card p-3 lead-form" id="leadForm">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <div class="row g-3">
     <div class="col-md-4">
-      <label class="form-label">Name *</label>
-      <input class="form-control" name="name" value="{{ lead.name if lead else '' }}" required>
+      <label class="form-label" for="leadName">Name *</label>
+      <input class="form-control" name="name" id="leadName" value="{{ lead.name if lead else '' }}" required>
     </div>
 
     <div class="col-md-4">
-      <label class="form-label">Phone *</label>
+      <label class="form-label" for="phoneInput">Phone *</label>
       <input class="form-control" name="phone" id="phoneInput"
              value="{{ lead.phone if lead else '' }}"
              pattern="[6-9][0-9]{9}" maxlength="10"
@@ -49,62 +45,14 @@
       <div class="invalid-feedback">Enter a valid 10-digit mobile number (starting with 6–9).</div>
     </div>
 
-    <div class="col-md-4">
-      <label class="form-label">WhatsApp *</label>
-      <input class="form-control" name="whatsapp" id="whatsappInput"
-             value="{{ lead.whatsapp if lead else '' }}"
-             pattern="[6-9][0-9]{9}" maxlength="10"
-             inputmode="numeric"
-             title="Enter a valid 10-digit Indian mobile number (starting with 6–9)"
-             required>
-      <div class="invalid-feedback">Enter a valid 10-digit mobile number (starting with 6–9).</div>
-    </div>
-
-    <div class="col-md-3">
-      <label class="form-label">Gender *</label>
-      <select class="form-select" name="gender" required>
-        <option value="">(none)</option>
-        {% for g in genders %}
-          <option value="{{ g }}" {% if lead and lead.gender == g %}selected{% endif %}>{{ g }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div class="col-md-3">
-      <label class="form-label">Age *</label>
-      <input class="form-control" name="age" type="number" value="{{ lead.age if lead else '' }}" required>
-    </div>
-
-    <div class="col-md-3">
-      <label class="form-label">Education Status *</label>
-      <select class="form-select" name="education_status" required>
-        <option value="">(none)</option>
-        {% for e in educations %}
-          <option value="{{ e }}" {% if lead and lead.education_status == e %}selected{% endif %}>{{ e }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div class="col-md-3">
-      <label class="form-label">Stream *</label>
-      <select class="form-select" name="stream" required>
-        <option value="">(none)</option>
-        {% for s in streams %}
-          <option value="{{ s }}" {% if lead and lead.stream == s %}selected{% endif %}>{{ s }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
     <div class="col-md-6">
-      <label class="form-label">School/College/Company *</label>
-      <input class="form-control" name="institute_name" value="{{ lead.institute_name if lead else '' }}" required>
-    </div>
-
-    <div class="col-md-6">
-      <label class="form-label">Interested Courses *</label>
+      <label class="form-label" for="leadCourse">Interested Course *</label>
       {% if active_courses %}
-      <select class="form-select" name="interested_courses" required>
+      <select class="form-select" name="interested_courses" id="leadCourse" required>
         <option value="">(none)</option>
+        {% if mode == 'edit' and lead.interested_courses and lead.interested_courses not in active_courses|map(attribute='course_name')|list %}
+          <option selected value="{{ lead.interested_courses }}">{{ lead.interested_courses }}</option>
+        {% endif %}
         {% for c in active_courses %}
           <option value="{{ c.course_name }}"
             {% if (lead and lead.interested_courses == c.course_name) %}selected{% endif %}>
@@ -113,28 +61,38 @@
         {% endfor %}
       </select>
       {% else %}
-      <input class="form-control" name="interested_courses" value="{{ lead.interested_courses if lead else '' }}" placeholder="Tally, Excel, CCOM..." required>
+      <input class="form-control" name="interested_courses" id="leadCourse" value="{{ lead.interested_courses if lead else '' }}" placeholder="Tally, Excel, CCOM..." required>
       {% endif %}
     </div>
 
     <div class="col-md-4">
-      <label class="form-label">Career Goal *</label>
-      <select class="form-select" name="career_goal" required>
+      <label class="form-label" for="leadSource">Lead Source *</label>
+      <select class="form-select" name="lead_source" id="leadSource" required>
         <option value="">(none)</option>
-        {% for c in career_goals %}
-          <option value="{{ c }}" {% if lead and lead.career_goal == c %}selected{% endif %}>{{ c }}</option>
+        {% if lead and lead.lead_source and lead.lead_source not in lead_sources %}
+          <option selected value="{{ lead.lead_source }}">{{ lead.lead_source }}</option>
+        {% endif %}
+        {% for ls in lead_sources %}
+          <option value="{{ ls }}" {% if lead and lead.lead_source == ls %}selected{% endif %}>{{ ls }}</option>
         {% endfor %}
       </select>
     </div>
 
     <div class="col-md-4">
-      <label class="form-label">Lead Source *</label>
-      <select class="form-select" name="lead_source" required>
-        <option value="">(none)</option>
-        {% for ls in lead_sources %}
-          <option value="{{ ls }}" {% if lead and lead.lead_source == ls %}selected{% endif %}>{{ ls }}</option>
-        {% endfor %}
-      </select>
+      <label class="form-label" for="whatsappInput">WhatsApp</label>
+      <input class="form-control" name="whatsapp" id="whatsappInput"
+             value="{{ lead.whatsapp or '' if lead else '' }}"
+             pattern="[6-9][0-9]{9}" maxlength="10"
+             inputmode="numeric"
+             title="Enter a valid 10-digit Indian mobile number (starting with 6–9)">
+      <div class="invalid-feedback">Enter a valid 10-digit mobile number (starting with 6–9).</div>
+      {% if mode == 'create' %}
+      <div class="form-check mt-2">
+        <input class="form-check-input" type="checkbox" name="same_as_phone" id="sameAsPhone" value="1" {% if same_as_phone %}checked{% endif %}>
+        <input type="hidden" name="same_as_phone" value="0">
+        <label class="form-check-label" for="sameAsPhone">Same as Phone</label>
+      </div>
+      {% endif %}
     </div>
 
     <div class="col-md-4">
@@ -199,25 +157,6 @@
     </div>
 
     <div class="col-md-4">
-      <label class="form-label">Lead From *</label>
-      <select class="form-select" name="lead_location" required>
-        <option value="">(none)</option>
-        <option value="rural" {% if lead and lead.lead_location == 'rural' %}selected{% endif %}>Rural</option>
-        <option value="urban" {% if lead and lead.lead_location == 'urban' %}selected{% endif %}>Urban</option>
-      </select>
-    </div>
-
-    <div class="col-md-4">
-      <label class="form-label">Start Timeframe *</label>
-      <select class="form-select" name="start_timeframe" required>
-        <option value="">(none)</option>
-        {% for t in timeframes %}
-          <option value="{{ t }}" {% if lead and lead.start_timeframe == t %}selected{% endif %}>{{ t }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div class="col-md-4">
       <label class="form-label">Stage</label>
       {% set st = lead.stage if lead else 'New Lead' %}
       {% if st in ["Converted", "Lost"] %}
@@ -235,32 +174,124 @@
 
     {% if mode == 'create' %}
     <div class="col-md-4">
-      <label class="form-label">Last Contact Date *</label>
-      <input class="form-control" type="date" name="last_contact_date" value="{{ lead.last_contact_date if lead and lead.last_contact_date else last_contact_max_date }}" min="{{ last_contact_min_date }}" max="{{ last_contact_max_date }}" required>
+      <label class="form-label" for="lastContactDate">Last Contact Date</label>
+      <input class="form-control" type="date" id="lastContactDate" name="last_contact_date" value="{{ lead.last_contact_date if lead and lead.last_contact_date else last_contact_max_date }}" min="{{ last_contact_min_date }}" max="{{ last_contact_max_date }}">
       <div class="form-text">Must be between lead created date and today.</div>
     </div>
 
     <div class="col-md-4">
-      <label class="form-label">Next Follow-up Date *</label>
-      <input class="form-control" type="date" name="next_followup_date" value="{{ lead.next_followup_date if lead and lead.next_followup_date else '' }}" required>
+      <label class="form-label" for="captureNextDate">Next Follow-up Date</label>
+      <input class="form-control" type="date" name="next_followup_date" id="captureNextDate" value="{{ lead.next_followup_date if lead and lead.next_followup_date else last_contact_max_date }}">
+      {% set date_input_id = 'captureNextDate' %}
+      {% include 'leads/_date_shortcuts.html' %}
     </div>
     {% else %}
       <input type="hidden" name="last_contact_date" value="{{ lead.last_contact_date if lead and lead.last_contact_date else '' }}">
       <input type="hidden" name="next_followup_date" value="{{ lead.next_followup_date if lead and lead.next_followup_date else '' }}">
     {% endif %}
 
-    <div class="col-12">
-      <label class="form-label">Notes *</label>
-      <textarea class="form-control" name="notes" rows="3" required>{{ lead.notes if lead else '' }}</textarea>
-    </div>
   </div>
+
+  <details class="mt-3 border rounded p-2">
+    <summary class="fw-semibold">More Details (Optional)</summary>
+    <div class="row g-3 mt-1">
+      <div class="col-md-3">
+        <label class="form-label">Gender</label>
+        <select class="form-select" name="gender">
+          <option value="">(none)</option>
+          {% if lead and lead.gender and lead.gender not in genders %}
+            <option selected value="{{ lead.gender }}">{{ lead.gender }}</option>
+          {% endif %}
+          {% for g in genders %}
+            <option value="{{ g }}" {% if lead and lead.gender == g %}selected{% endif %}>{{ g }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label">Age</label>
+        <input class="form-control" name="age" type="number" value="{{ (lead.age if lead.age is not none else "") if lead else '' }}">
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label">Education Status</label>
+        <select class="form-select" name="education_status">
+          <option value="">(none)</option>
+          {% if lead and lead.education_status and lead.education_status not in educations %}
+            <option selected value="{{ lead.education_status }}">{{ lead.education_status }}</option>
+          {% endif %}
+          {% for e in educations %}
+            <option value="{{ e }}" {% if lead and lead.education_status == e %}selected{% endif %}>{{ e }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label">Stream</label>
+        <select class="form-select" name="stream">
+          <option value="">(none)</option>
+          {% if lead and lead.stream and lead.stream not in streams %}
+            <option selected value="{{ lead.stream }}">{{ lead.stream }}</option>
+          {% endif %}
+          {% for s in streams %}
+            <option value="{{ s }}" {% if lead and lead.stream == s %}selected{% endif %}>{{ s }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label">School/College/Company</label>
+        <input class="form-control" name="institute_name" value="{{ (lead.institute_name if lead.institute_name is not none else "") if lead else '' }}">
+      </div>
+
+      <div class="col-md-4">
+        <label class="form-label">Career Goal</label>
+        <select class="form-select" name="career_goal">
+          <option value="">(none)</option>
+          {% if lead and lead.career_goal and lead.career_goal not in career_goals %}
+            <option selected value="{{ lead.career_goal }}">{{ lead.career_goal }}</option>
+          {% endif %}
+          {% for c in career_goals %}
+            <option value="{{ c }}" {% if lead and lead.career_goal == c %}selected{% endif %}>{{ c }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-md-4">
+        <label class="form-label">Lead From</label>
+        <select class="form-select" name="lead_location">
+          <option value="">(none)</option>
+          <option value="rural" {% if lead and lead.lead_location == 'rural' %}selected{% endif %}>Rural</option>
+          <option value="urban" {% if lead and lead.lead_location == 'urban' %}selected{% endif %}>Urban</option>
+        </select>
+      </div>
+
+      <div class="col-md-4">
+        <label class="form-label">Start Timeframe</label>
+        <select class="form-select" name="start_timeframe">
+          <option value="">(none)</option>
+          {% if lead and lead.start_timeframe and lead.start_timeframe not in timeframes %}
+            <option selected value="{{ lead.start_timeframe }}">{{ lead.start_timeframe }}</option>
+          {% endif %}
+          {% for t in timeframes %}
+            <option value="{{ t }}" {% if lead and lead.start_timeframe == t %}selected{% endif %}>{{ t }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-12">
+        <label class="form-label">Notes</label>
+        <textarea class="form-control" name="notes" rows="3">{{ (lead.notes if lead.notes is not none else "") if lead else '' }}</textarea>
+      </div>
+    </div>
+  </details>
 
   <div class="mt-3 d-flex gap-2 form-actions-row">
     <button class="btn btn-primary" type="submit">
       {{ 'Create' if mode=='create' else 'Save Changes' }}
     </button>
     <a class="btn btn-outline-secondary"
-       href="{% if lead %}{{ url_for('leads.lead_detail', lead_id=lead.id) }}{% else %}{{ url_for('leads.leads_list') }}{% endif %}">
+       href="{% if mode == 'edit' %}{{ url_for('leads.lead_detail', lead_id=lead.id) }}{% else %}{{ url_for('leads.leads_list') }}{% endif %}">
       Cancel
     </a>
   </div>
@@ -268,9 +299,23 @@
 
 <script>
 (function () {
-  var form = document.querySelector('form');
+  var form = document.getElementById('leadForm');
   var phoneInput = document.getElementById('phoneInput');
   var waInput = document.getElementById('whatsappInput');
+  var sameAsPhone = document.getElementById('sameAsPhone');
+
+  if (sameAsPhone) {
+    function syncWhatsApp() {
+      waInput.readOnly = sameAsPhone.checked;
+      if (sameAsPhone.checked) {
+        waInput.value = phoneInput.value;
+        waInput.classList.remove('is-invalid', 'is-valid');
+      }
+    }
+    sameAsPhone.addEventListener('change', syncWhatsApp);
+    phoneInput.addEventListener('input', syncWhatsApp);
+    syncWhatsApp();
+  }
 
   function isValidIndianMobile(val) {
     var digits = val.replace(/\D/g, '');
@@ -280,7 +325,7 @@
   function validatePhone(input, required) {
     if (!input) return true;
     var val = input.value.trim();
-    if (!val && !required) { input.classList.remove('is-invalid'); return true; }
+    if (!val && !required) { input.classList.remove('is-invalid', 'is-valid'); return true; }
     if (val && isValidIndianMobile(val)) {
       input.classList.remove('is-invalid');
       input.classList.add('is-valid');
@@ -297,15 +342,15 @@
     phoneInput.addEventListener('blur', function () { validatePhone(this, true); });
   }
   if (waInput) {
-    waInput.addEventListener('input', function () { validatePhone(this, true); });
-    waInput.addEventListener('blur', function () { validatePhone(this, true); });
+    waInput.addEventListener('input', function () { validatePhone(this, false); });
+    waInput.addEventListener('blur', function () { validatePhone(this, false); });
   }
 
   if (form) {
     form.addEventListener('submit', function (e) {
       var ok = true;
       if (!validatePhone(phoneInput, true)) ok = false;
-      if (!validatePhone(waInput, true)) ok = false;
+      if (!validatePhone(waInput, false)) ok = false;
       if (!ok) {
         e.preventDefault();
         if (phoneInput && phoneInput.classList.contains('is-invalid')) {
