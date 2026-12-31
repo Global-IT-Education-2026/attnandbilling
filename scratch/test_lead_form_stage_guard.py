@@ -10,6 +10,8 @@ def main():
         "New Lead",
         "Contacted",
         "Interested",
+        "Visit Scheduled",
+        "Demo",
         "Counseling Done",
         "Follow-up",
     ]
@@ -21,8 +23,8 @@ def main():
     assert 'value="{{ st }}" disabled' in template
 
     routes = Path("modules/leads/routes.py").read_text(encoding="utf-8")
-    assert routes.count("stage not in lead_services.EDITABLE_STAGES") == 2
-    assert routes.count("Use the dedicated Convert or Mark Lost action.") == 2
+    assert routes.count("stage not in lead_services.EDITABLE_STAGES") == 3
+    assert routes.count("Use the dedicated Convert or Mark Lost action") == 3
 
     print("Lead creation/edit terminal-stage guard regression checks passed.")
 
