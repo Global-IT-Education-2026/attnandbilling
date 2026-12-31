@@ -3,6 +3,7 @@ from contextlib import closing
 from hashlib import sha256
 import hmac
 import json
+import os
 import re
 
 from flask import current_app, jsonify, request
@@ -10,11 +11,13 @@ from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 from db import get_conn
 from extensions import csrf, limiter
+from modules.core.sms import send_sms
 from modules.website import website_bp
 from services import website_enquiries as intake
 
 MAX_BODY_BYTES = 16 * 1024
 BEARER = re.compile(r'Bearer (' + intake.KEY_FORMAT.pattern + r')', re.IGNORECASE | re.ASCII)
+ALERT_MESSAGE = 'New website enquiry received in ERP. Open Leads to follow up.'
 
 
 def rate_limit_key():
@@ -78,7 +81,7 @@ def website_enquiries():
             data, errors = intake.validate(payload)
             if errors:
                 return jsonify(error='invalid_request', fields=errors), 400
-            status = intake.receive(conn, digest, data)
+            status, created_institute_id = intake.receive(conn, digest, data)
     except Exception:
         # Driver and connector errors can contain connection details or bound values.
         current_app.logger.warning('Website enquiry intake operation failed.')
@@ -89,4 +92,15 @@ def website_enquiries():
     if status == 'unavailable':
         current_app.logger.warning('Website enquiry intake has no eligible administrator.')
         return jsonify(error='unavailable'), 503
-    return jsonify(status=status), 201 if status == 'created' else 200
+    if status == 'created':
+        try:
+            phone = os.environ.get(f'WEBSITE_ENQUIRY_ALERT_PHONES_INST_{created_institute_id}', '').strip()
+            if phone and (
+                not re.fullmatch(r'\+[1-9][0-9]{7,14}', phone)
+                or not send_sms(phone, ALERT_MESSAGE, quiet=True)['success']
+            ):
+                current_app.logger.warning('Website enquiry SMS alert failed.')
+        except Exception:
+            current_app.logger.warning('Website enquiry SMS alert failed.')
+        return jsonify(status='created'), 201
+    return jsonify(status=status), 200

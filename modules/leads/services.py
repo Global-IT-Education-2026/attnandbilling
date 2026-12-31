@@ -1,5 +1,10 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+
+from werkzeug.exceptions import Forbidden
+
 from db import log_activity
+from services.billing_scope import require_actor
+from services.tenant_context import get_current_institute_id
 
 VALID_STAGES = [
     "New Lead",
@@ -202,6 +207,53 @@ def followup_reminder_counts(conn, institute_id, actor, today):
           AND parse_date(next_followup_date) <= ? {scope}
     """, params).fetchone()
     return {"overdue": int(row["overdue"]), "due_today": int(row["due_today"])}
+
+
+def website_enquiry_counts(conn):
+    """Return the aggregate for the current, freshly authorized CRM actor."""
+    institute_id = get_current_institute_id()
+    empty = {"count": 0, "latest_id": 0, "oldest_minutes": 0}
+    try:
+        actor = require_actor(conn, institute_id)
+    except Forbidden:
+        return empty
+
+    scope = "" if actor["role"] == "admin" else " AND assigned_to_id = ?"
+    params = [institute_id]
+    if scope:
+        params.append(actor["id"])
+    # Compare the oldest timestamp per offset so server-local manual entries
+    # and offset-bearing website intake entries are ordered by their actual age.
+    rows = conn.execute(f"""
+        SELECT COUNT(*) AS enquiry_count, MAX(id) AS latest_id,
+               MIN(REPLACE(created_at, ' ', 'T')) AS oldest_at
+        FROM leads
+        WHERE institute_id = ? AND status = 'active' AND is_deleted = 0
+          AND lead_source = 'Website' AND stage = 'New Lead'
+          AND COALESCE(followup_count, 0) = 0 {scope}
+        GROUP BY CASE
+            WHEN substr(created_at, -6, 1) IN ('+', '-') AND substr(created_at, -3, 1) = ':'
+            THEN substr(created_at, -6)
+            WHEN substr(created_at, -1) = 'Z' THEN 'Z'
+            ELSE ''
+        END
+    """, params).fetchall()
+    if not rows:
+        return empty
+
+    now = datetime.now(timezone.utc)
+    oldest_minutes = 0
+    for row in rows:
+        try:
+            oldest = datetime.fromisoformat(str(row["oldest_at"])).astimezone(timezone.utc)
+        except ValueError:
+            continue
+        oldest_minutes = max(oldest_minutes, int((now - oldest).total_seconds() // 60))
+    return {
+        "count": sum(int(row["enquiry_count"]) for row in rows),
+        "latest_id": max(int(row["latest_id"]) for row in rows),
+        "oldest_minutes": oldest_minutes,
+    }
 
 
 def log_lead_activity(conn, lead_id, user_id, action_type, description):

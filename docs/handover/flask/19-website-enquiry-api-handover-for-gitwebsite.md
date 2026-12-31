@@ -91,6 +91,12 @@ Never expect or parse `lead_id` or duplicate-phone status from the response.
 - **Unknown course name:** Still creates the lead and stores the course string as text.
 - **Logging:** The ERP never logs names, phones, emails, messages, raw client IPs, or API keys.
 
+Website enquiry SMS alerts are off unless ERP sets `WEBSITE_ENQUIRY_ALERT_PHONES_INST_<id>`.
+Set it to one E.164 number for an authorized staff recipient in that institute.
+ERP attempts one generic SMS after a new lead commits.
+Replays and invalid submissions do not send an SMS.
+The delivery response contract is unchanged, including if the SMS attempt fails.
+
 ---
 
 ## 6. Going Live Checklist

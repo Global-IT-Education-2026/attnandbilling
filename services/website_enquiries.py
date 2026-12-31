@@ -130,17 +130,17 @@ def received(conn, institute_id, enquiry_id):
 
 
 def receive(conn, digest, data):
-    """Recheck key revocation and commit the lead and its idempotency record together."""
+    """Commit the lead and receipt together. Return the locked institute on creation."""
     # Authentication before validation used a read transaction on MySQL.
     conn.rollback()
     mysql = hasattr(conn, '_conn')
     conn.execute('START TRANSACTION' if mysql else 'BEGIN IMMEDIATE')
     institute_id = authenticate(conn, digest, lock=True)
     if institute_id is None:
-        return 'unauthorized'
+        return 'unauthorized', None
     enquiry_id = data['enquiry_id']
     if received(conn, institute_id, enquiry_id):
-        return 'already_received'
+        return 'already_received', None
 
     owner = conn.execute("""SELECT u.id
         FROM institute_memberships im
@@ -149,7 +149,7 @@ def receive(conn, digest, data):
           AND im.is_active=1 AND u.is_active=1
         ORDER BY u.id LIMIT 1""" + (' FOR SHARE' if mysql else ''), (institute_id,)).fetchone()
     if not owner:
-        return 'unavailable'
+        return 'unavailable', None
 
     phone = data['phone']
     prior_lead = conn.execute("""SELECT 1 FROM leads WHERE institute_id=?
@@ -178,7 +178,7 @@ def receive(conn, digest, data):
     except (sqlite3.IntegrityError, MySQLIntegrityError):
         conn.rollback()
         if received(conn, institute_id, enquiry_id):
-            return 'already_received'
+            return 'already_received', None
         raise
     conn.commit()
-    return 'created'
+    return 'created', institute_id
