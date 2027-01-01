@@ -127,6 +127,8 @@
 </div>
 
 <div class="receipt-title">RECEIPT</div>
+{% from 'billing/_receipt_corrections.html' import correction_banner %}
+{{ correction_banner(corrections) }}
 
 <div class="receipt-info">
   <div><strong>Receipt No:</strong> {{ receipt.receipt_no }}</div>

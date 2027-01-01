@@ -417,7 +417,11 @@
 <div class="page-actions">
   <a class="btn btn-outline-secondary" href="{{ url_for('billing.invoices') }}">← Back</a>
   {% if session.get("role") == "admin" %}
+  {% if ledger_active %}
+  <a class="btn btn-warning" href="{{ url_for('accuracy.workspace', invoice_id=invoice.id, _anchor='post-correction') }}" title="Post a dated financial correction with a reason">Correct / Adjust</a>
+  {% else %}
   <a class="btn btn-warning" href="{{ url_for('billing.invoice_edit', invoice_id=invoice.id) }}">Edit Invoice</a>
+  {% endif %}
   {% endif %}
   {% if effective_status not in ['write_off', 'partially_written_off'] %}
   <a class="btn btn-primary" href="{{ url_for('billing.receipt_new', invoice_id=invoice.id) }}">+ Record Payment</a>
@@ -537,6 +541,7 @@
 
 <div class="card">
   <h3>Receipts</h3>
+  {% from 'billing/_receipt_corrections.html' import correction_badges %}
   <div class="table-responsive-wrap">
   <table border="1" width="100%" cellpadding="10" class="billing-table">
     <tr>
@@ -548,7 +553,10 @@
 
     {% for p in payments %}
     <tr>
-      <td><a href="{{ url_for('billing.receipt_view', receipt_id=p.id) }}" style="color: #0066cc; text-decoration: underline; cursor: pointer;">{{ p.receipt_no }}</a></td>
+      <td>
+        <a href="{{ url_for('billing.receipt_view', receipt_id=p.id) }}" style="color: #0066cc; text-decoration: underline; cursor: pointer;">{{ p.receipt_no }}</a>
+        {{ correction_badges(corrections_by_receipt.get(p.id, [])) }}
+      </td>
       <td>{{ p.receipt_date }}</td>
       <td>₹ {{ "%.2f"|format(p.amount_received or 0) }}</td>
       <td>{{ p.created_by_name }}</td>

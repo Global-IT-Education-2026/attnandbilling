@@ -1,0 +1,23 @@
+{% macro correction_badges(corrections, show_receipt=false) %}
+  {% for correction in corrections %}
+    <div class="mt-1">
+      {% if show_receipt %}{{ correction.receipt_no }}{% endif %}
+      <strong class="badge bg-danger">{% if correction.kind == 'receipt_reversal' %}Reversed{% else %}Refunded{% endif %} ₹{{ '%.2f'|format(correction.amount_paise / 100) }}</strong>
+      <span>{{ correction.effective_date }} · {{ correction.reason }}</span>
+    </div>
+  {% endfor %}
+{% endmacro %}
+
+{% macro correction_banner(corrections) %}
+  {% if corrections %}
+    <div role="alert" style="border: 2px solid #9b1c1c; color: #9b1c1c; padding: 0.75rem; margin: 1rem 0; break-inside: avoid;">
+      {% for correction in corrections %}
+        <div>
+          <strong>{% if correction.kind == 'receipt_reversal' %}REVERSED{% else %}REFUNDED{% endif %} ₹{{ '%.2f'|format(correction.amount_paise / 100) }}</strong>
+          <span>{{ correction.effective_date }} · {{ correction.reason }}</span>
+        </div>
+      {% endfor %}
+      <div>Original payment amount has been adjusted. Retain this copy for your records.</div>
+    </div>
+  {% endif %}
+{% endmacro %}
