@@ -24,8 +24,9 @@ STUDENT_FILE_TYPES = {
     'zip', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'xlsm', 'ppt', 'pptx',
     'csv', 'txt', 'xml', 'png', 'jpg', 'jpeg',
 }
+# 'js' is allowed: the web courses teach JavaScript, and only an admin can import a package.
 BLOCKED_INSIDE_ZIP = {
-    'exe', 'msi', 'bat', 'cmd', 'com', 'scr', 'ps1', 'vbs', 'js', 'jse', 'wsf', 'hta', 'lnk', 'jar', 'dll', 'reg',
+    'exe', 'msi', 'bat', 'cmd', 'com', 'scr', 'ps1', 'vbs', 'jse', 'wsf', 'hta', 'lnk', 'jar', 'dll', 'reg',
 }
 FORBIDDEN_WORDS = {'trainer', 'exam', 'key'}
 

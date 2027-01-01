@@ -109,6 +109,8 @@ def test_allowed_names_and_program_files_inside_zip():
     files['downloads/pack.zip'] = demo.make_zip({'run.bat': b'x'})
     files['package.json']['days'][0]['files'] = one_file('downloads/pack.zip')
     refuse(files, 'program file')
+    files['downloads/pack.zip'] = demo.make_zip({'my_site/static/app.js': b'let total = 0;'})
+    assert CoursePackage(demo.build_package(files)).days[0]['files']
 
 
 def test_opens_and_when_rules():
