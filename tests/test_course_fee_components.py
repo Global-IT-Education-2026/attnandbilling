@@ -14,6 +14,7 @@ import pytest
 
 import db
 from mysql_fixture import mysql_server
+from modules.accuracy import routes as accuracy
 from modules.baddebt.routes import baddebt_bp
 from modules.billing import routes as billing
 from ops import seed_new_courses_2027 as catalogue
@@ -63,6 +64,9 @@ def course_web(web, monkeypatch):
 
     # The general billing fixture stubs this side effect. Exercise the actual LMS grant here.
     monkeypatch.setattr(billing, "_provision_program_access_for_course", provision_program_access)
+    monkeypatch.setattr(accuracy, "get_conn", web.connect)
+    monkeypatch.setattr(accuracy, "get_current_institute_id", lambda: 7)
+    web.app.register_blueprint(accuracy.accuracy_bp, url_prefix="/accuracy")
     web.app.register_blueprint(baddebt_bp, url_prefix="/baddebt")
     web.app.add_url_rule("/attendance", endpoint="attendance.student_attendance_history", view_func=lambda: "")
     web.app.add_url_rule("/lms-progress", endpoint="lms_admin.view_student_progress", view_func=lambda: "")
@@ -232,7 +236,8 @@ def test_course_form_validation_and_scoped_blank_removal(course_web):
     assert course_web.client.get("/billing/student/8/enrollment-agreement/8").status_code == 404
 
 
-def test_student_profile_renders_fee_lines_and_invoice_totals(course_web, monkeypatch):
+@pytest.fixture
+def profile_web(course_web, monkeypatch):
     with closing(course_web.connect()) as conn:
         if hasattr(conn, "_conn"):
             pytest.skip("The full student profile test uses the SQLite application initializer.")
@@ -247,8 +252,12 @@ def test_student_profile_renders_fee_lines_and_invoice_totals(course_web, monkey
         conn.execute(match[0].removesuffix('\n    """'))
     monkeypatch.setattr(db, "get_conn", course_web.connect)
     db.init_db()
-    invoice_id = create_invoice(course_web, invoice_form())
-    page = course_web.client.get("/billing/student/1")
+    return course_web
+
+
+def test_student_profile_renders_fee_lines_and_invoice_totals(profile_web):
+    invoice_id = create_invoice(profile_web, invoice_form())
+    page = profile_web.client.get("/billing/student/1")
     assert page.status_code == 200
     assert f"/billing/invoice/{invoice_id}" in page.text
     assert "4,749.75" in page.text and "3,249.75" in page.text

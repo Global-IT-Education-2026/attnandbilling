@@ -137,6 +137,19 @@ def balance_sql(alias='i', *, adjustments=True):
     return base+')'
 
 
+def receipt_adjustments(conn, institute_id, invoice_id, *, receipt_id=None):
+    """Cash corrections for receipts belonging to this invoice and institute."""
+    sql = '''SELECT a.receipt_id, r.receipt_no, a.kind, a.amount_paise, a.effective_date, a.reason
+        FROM finance_adjustments a JOIN receipts r ON r.id=a.receipt_id
+            AND r.invoice_id=a.invoice_id AND r.institute_id=a.institute_id
+        WHERE a.institute_id=? AND a.invoice_id=? AND a.kind IN ('receipt_reversal', 'refund')'''
+    params = (institute_id, invoice_id)
+    if receipt_id is not None:
+        sql += ' AND a.receipt_id=?'
+        params += (receipt_id,)
+    return conn.execute(sql + ' ORDER BY a.effective_date, a.recorded_at, a.id', params).fetchall()
+
+
 def net_writeoff_amount_sql(conn, alias='w'):
     """Net amount of an original write-off row, including its exact reversal."""
     original = f'{alias}.amount_written_off'
@@ -177,7 +190,7 @@ def installment_balance_sql(conn, invoice='i', installment='ip'):
 
 
 _SYSTEM_INSTALLMENT_REMARK = re.compile(
-    r'Fully paid|Written off(?: [0-9]+\.[0-9]{2})?'
+    r'Full payment|Fully paid|Written off(?: [0-9]+\.[0-9]{2})?'
     r'|Partial payment of [0-9]+(?:\.[0-9]+)?'
     r'|Receipt payment [0-9]+\.[0-9]{2}; written off [0-9]+\.[0-9]{2}'
 )
@@ -189,6 +202,11 @@ def is_system_installment_remark(remark):
 
 def preserve_installment_note(remark, generated):
     return generated if not remark or is_system_installment_remark(remark) else remark
+
+
+def cancelled_installment(row):
+    return dict(row, amount_paid=0, balance_due=0, status='cancelled',
+                remarks=preserve_installment_note(row['remarks'], None))
 
 
 def invoice_status(totals):
@@ -204,6 +222,14 @@ def invoice_status(totals):
 def sync_installments(conn, institute_id, invoice_id, *, sync_invoice_status=True):
     t = totals(conn,institute_id,invoice_id)
     rows = conn.execute('SELECT * FROM installment_plans WHERE invoice_id=? ORDER BY installment_no,id',(invoice_id,)).fetchall()
+    if t['invoice']['status'] == 'cancelled':
+        for row in rows:
+            plan = cancelled_installment(row)
+            # The existing status constraint requires 'pending' for zero coverage.
+            conn.execute('''UPDATE installment_plans SET amount_paid=?,status='pending',remarks=?,updated_at=? WHERE id=?''',
+                         (plan['amount_paid'],plan['remarks'],now(),plan['id']))
+        return t
+
     # Coverage includes fee reductions and write-offs but is never a cash receipt.
     remaining = max(0,t['billed']-t['outstanding'])
     cash_remaining = max(0, min(t['cash'], t['billed']))
@@ -219,7 +245,7 @@ def sync_installments(conn, institute_id, invoice_id, *, sync_invoice_status=Tru
             remarks = 'Fully paid' if status == 'paid' and cash_applied == due and due > 0 else None
         conn.execute('''UPDATE installment_plans SET amount_paid=?,status=?,remarks=?,updated_at=? WHERE id=?''',
                      (covered/100,status,remarks,now(),row['id']))
-    if sync_invoice_status and t['invoice']['status'] != 'cancelled':
+    if sync_invoice_status:
         conn.execute('UPDATE invoices SET status=?,updated_at=? WHERE id=? AND institute_id=?',
                      (invoice_status(t),now(),invoice_id,institute_id))
     return t

@@ -590,6 +590,7 @@
           </div>
           <div class="profile-section-badge">{{ invoices | length }} invoices</div>
         </div>
+        {% from 'billing/_receipt_corrections.html' import correction_badges %}
 
         <div class="profile-table-desktop">
           <div class="profile-table-wrapper">
@@ -607,13 +608,12 @@
               </thead>
               <tbody>
                 {% for inv in invoices %}
-                {% set balance = (inv.total_amount or 0) - (inv.paid_amount or 0) %}
                 <tr>
                   <td>{{ inv.invoice_no }}</td>
                   <td>{{ format_date(inv.invoice_date) }}</td>
                   <td>₹ {{ format_inr(inv.total_amount) }}</td>
-                  <td class="text-success">₹ {{ format_inr(inv.paid_amount) }}</td>
-                  <td class="text-danger">₹ {{ format_inr(balance) }}</td>
+                  <td>₹ {{ format_inr(inv.paid_amount) }}{{ correction_badges(inv.receipt_adjustments | default([]), show_receipt=true) }}</td>
+                  <td class="text-danger">₹ {{ format_inr(inv.balance) }}</td>
                   <td><span class="status-pill {{ (inv.status or 'pending') | lower | replace('_', '-') }}">{{ inv.status }}</span></td>
                   <td>
                     <div class="profile-table-actions">
@@ -634,7 +634,6 @@
 
         <div class="profile-mobile-stack">
           {% for inv in invoices %}
-          {% set balance = (inv.total_amount or 0) - (inv.paid_amount or 0) %}
           <article class="mobile-data-card">
             <div class="mobile-data-card-header">
               <div>
@@ -645,8 +644,8 @@
             </div>
             <div class="mobile-data-grid">
               <div class="mobile-data-item"><span class="mobile-data-label">Total Amount</span><div class="mobile-data-value">₹ {{ format_inr(inv.total_amount) }}</div></div>
-              <div class="mobile-data-item"><span class="mobile-data-label">Paid Amount</span><div class="mobile-data-value text-success">₹ {{ format_inr(inv.paid_amount) }}</div></div>
-              <div class="mobile-data-item"><span class="mobile-data-label">Balance</span><div class="mobile-data-value text-danger">₹ {{ format_inr(balance) }}</div></div>
+              <div class="mobile-data-item"><span class="mobile-data-label">Paid Amount</span><div class="mobile-data-value">₹ {{ format_inr(inv.paid_amount) }}</div>{{ correction_badges(inv.receipt_adjustments | default([]), show_receipt=true) }}</div>
+              <div class="mobile-data-item"><span class="mobile-data-label">Balance</span><div class="mobile-data-value text-danger">₹ {{ format_inr(inv.balance) }}</div></div>
             </div>
             <div class="profile-card-actions">
               <a class="profile-inline-link" href="{{ url_for('billing.invoice_view', invoice_id=inv.id) }}">View</a>
@@ -862,12 +861,11 @@
         <div class="modal-body">
           <div class="modal-invoice-list">
             {% for inv in invoices %}
-            {% set balance = (inv.total_amount or 0) - (inv.paid_amount or 0) %}
             <label class="invoice-option">
               <input type="radio" name="invoice-select" value="{{ url_for('billing.student_enrollment_agreement', student_id=student.id, invoice_id=inv.id) }}">
           <div class="invoice-option-info">
             <div class="invoice-option-invoice-no">{{ inv.invoice_no }}</div>
-            <div class="invoice-option-date">{{ format_date(inv.invoice_date) }} • Balance: ₹ {{ format_inr(balance) }}</div>
+            <div class="invoice-option-date">{{ format_date(inv.invoice_date) }} • Balance: ₹ {{ format_inr(inv.balance) }}</div>
           </div>
           <div class="invoice-option-amount">₹ {{ format_inr(inv.total_amount) }}</div>
         </label>

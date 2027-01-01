@@ -3799,7 +3799,7 @@ def student_profile(student_id):
             branches.branch_name
         FROM students
         LEFT JOIN branches
-            ON students.branch_id = branches.id
+            ON students.branch_id = branches.id AND students.institute_id = branches.institute_id
         WHERE students.id = ? AND students.institute_id = ?
     """, (student_id, current_inst))
     student = cur.fetchone()
@@ -3809,41 +3809,37 @@ def student_profile(student_id):
         flash("Student not found.", "danger")
         return redirect(url_for("billing.students"))
 
-    cur.execute("""
-        SELECT
-            invoices.id,
-            invoices.invoice_no,
-            invoices.invoice_date,
-            invoices.total_amount,
-            invoices.status,
-            IFNULL(SUM(receipts.amount_received), 0) AS paid_amount
-        FROM invoices
-        LEFT JOIN receipts
-            ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
-        WHERE invoices.student_id = ? AND invoices.institute_id = ?
-        GROUP BY invoices.id
-        ORDER BY invoices.id DESC
-    """, (student_id, current_inst))
-    invoices = cur.fetchall()
-
-    cur.execute("""
-        SELECT
-            COUNT(*) AS total_invoices,
-            IFNULL(SUM(total_amount), 0) AS total_billed
-        FROM invoices
-        WHERE student_id = ? AND institute_id = ?
-    """, (student_id, current_inst))
-    invoice_summary = cur.fetchone()
-
-    cur.execute("""
-        SELECT
-            IFNULL(SUM(receipts.amount_received), 0) AS total_paid
-        FROM receipts
-        JOIN invoices
-            ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
-        WHERE invoices.student_id = ? AND invoices.institute_id = ?
-    """, (student_id, current_inst))
-    payment_summary = cur.fetchone()
+    if ledger.available(conn):
+        invoice_ids = conn.execute('''SELECT id FROM invoices WHERE student_id=? AND institute_id=?
+            ORDER BY id DESC''', (student_id, current_inst)).fetchall()
+        invoices = []
+        billed = paid = balance = 0
+        for row in invoice_ids:
+            invoice_id = row['id']
+            amounts = ledger.totals(conn, current_inst, invoice_id)
+            status = ledger.invoice_status(amounts)
+            if status != 'cancelled':
+                billed += amounts['charge']
+            paid += amounts['cash']
+            balance += amounts['outstanding']
+            corrections = []
+            if any(a['kind'] in ('receipt_reversal', 'refund') for a in amounts['adjustments']):
+                corrections = ledger.receipt_adjustments(conn, current_inst, invoice_id)
+            invoices.append(dict(amounts['invoice'], status=status, paid_amount=amounts['cash'] / 100,
+                                 balance=amounts['outstanding'] / 100, receipt_adjustments=corrections))
+        total_billed, total_paid, total_balance = billed / 100, paid / 100, balance / 100
+    else:
+        invoices = conn.execute(f'''
+            SELECT i.id, i.invoice_no, i.invoice_date, i.total_amount, i.status,
+                COALESCE((SELECT SUM(r.amount_received) FROM receipts r
+                    WHERE r.invoice_id=i.id AND r.institute_id=i.institute_id), 0) AS paid_amount,
+                {ledger.outstanding_sql(conn)} AS balance
+            FROM invoices i WHERE i.student_id=? AND i.institute_id=? ORDER BY i.id DESC
+        ''', (student_id, current_inst)).fetchall()
+        total_billed = sum(float(row['total_amount'] or 0) for row in invoices if row['status'] != 'cancelled')
+        total_paid = sum(float(row['paid_amount']) for row in invoices)
+        total_balance = sum(float(row['balance']) for row in invoices)
+    total_invoices = len(invoices)
 
     # Fetch invoice items (courses enrolled)
     cur.execute("""
@@ -3868,34 +3864,32 @@ def student_profile(student_id):
     cur.execute("""
         SELECT
             installment_plans.*,
-            invoices.invoice_no
+            invoices.invoice_no,
+            invoices.status AS invoice_status
         FROM installment_plans
         JOIN invoices ON installment_plans.invoice_id = invoices.id
         WHERE invoices.student_id = ? AND invoices.institute_id = ?
         ORDER BY installment_plans.due_date ASC
     """, (student_id, current_inst))
-    installment_plans = cur.fetchall()
+    installment_plans = [
+        ledger.cancelled_installment(plan) if plan['invoice_status'] == 'cancelled' else plan
+        for plan in cur.fetchall()
+    ]
 
     installment_summary = {
-        "total": len(installment_plans),
+        "total": 0,
         "paid": 0,
         "pending": 0,
     }
     for plan in installment_plans:
         plan_status = (plan["status"] or "").lower()
+        if plan_status == 'cancelled':
+            continue
+        installment_summary["total"] += 1
         if plan_status in ("paid", "completed"):
             installment_summary["paid"] += 1
         else:
             installment_summary["pending"] += 1
-
-    total_invoices = int(invoice_summary["total_invoices"] or 0)
-    total_billed = float(invoice_summary["total_billed"] or 0)
-    total_paid = float(payment_summary["total_paid"] or 0)
-    row = conn.execute(f"""
-        SELECT COALESCE(SUM({ledger.balance_sql(adjustments=ledger.available(conn))}), 0) AS balance
-        FROM invoices i WHERE i.student_id = ? AND i.institute_id = ?
-    """, (student_id, current_inst)).fetchone()
-    total_balance = float(row['balance'])
 
     # Fetch batches this student is enrolled in
     cur.execute("""
@@ -5032,7 +5026,14 @@ def invoice_view(invoice_id):
     total_paid = accurate['cash'] / 100
     total_written_off = accurate['written_off'] / 100
     effective_status = ledger.invoice_status(accurate)
-    if ledger.available(conn):
+    ledger_active = ledger.available(conn)
+    corrections_by_receipt = {}
+    if ledger_active:
+        for correction in ledger.receipt_adjustments(conn, g.billing_institute_id, invoice_id):
+            corrections_by_receipt.setdefault(correction['receipt_id'], []).append(correction)
+    if effective_status == 'cancelled':
+        installments = [ledger.cancelled_installment(row) for row in installments]
+    elif ledger_active:
         balances = conn.execute(f"""
             SELECT ip.id, {ledger.installment_balance_sql(conn)} AS balance_due
             FROM installment_plans ip JOIN invoices i ON i.id = ip.invoice_id
@@ -5049,6 +5050,8 @@ def invoice_view(invoice_id):
         items=items,
         installments=installments,
         payments=payments,
+        corrections_by_receipt=corrections_by_receipt,
+        ledger_active=ledger_active,
         total_paid=total_paid,
         balance_amount=balance_amount,
         credit_amount=credit_amount,
@@ -5853,7 +5856,7 @@ def invoice_edit(invoice_id):
         if not row:
             return jsonify(error='Record not found'),404
         flash('Posted values are preserved. Use a dated correction or reversal with a reason.','info')
-        return redirect('/accuracy/?invoice_id='+str(invoice_id))
+        return redirect(url_for('accuracy.workspace', invoice_id=invoice_id, _anchor='post-correction'))
     if request.method == "POST":
         try:
             ledger.begin(conn)
@@ -6934,6 +6937,13 @@ def receipt_edit(receipt_id):
 
     return render_template("billing/receipt_edit.html", receipt=receipt)
 
+def _receipt_corrections(conn, receipt):
+    if not receipt or not ledger.available(conn):
+        return []
+    return ledger.receipt_adjustments(conn, receipt['institute_id'], receipt['invoice_id'],
+                                      receipt_id=receipt['id'])
+
+
 @billing_bp.route("/receipt/<int:receipt_id>")
 @login_required
 @_billing_access(resource='receipts', parameter='receipt_id')
@@ -6959,13 +6969,13 @@ def receipt_view(receipt_id):
             branches.branch_name
         FROM receipts
         JOIN invoices
-            ON receipts.invoice_id = invoices.id
+            ON receipts.invoice_id = invoices.id AND receipts.institute_id = invoices.institute_id
         JOIN students
-            ON invoices.student_id = students.id
+            ON invoices.student_id = students.id AND invoices.institute_id = students.institute_id
         LEFT JOIN users
-            ON receipts.created_by = users.id
+            ON receipts.created_by = users.id AND receipts.institute_id = users.institute_id
         LEFT JOIN branches
-            ON invoices.branch_id = branches.id
+            ON invoices.branch_id = branches.id AND invoices.institute_id = branches.institute_id
         WHERE receipts.id = ?
           AND students.institute_id = ?
     """, (receipt_id, get_current_institute_id(default=1)))
@@ -6976,9 +6986,10 @@ def receipt_view(receipt_id):
         flash("Receipt not found.", "danger")
         return redirect(url_for("billing.receipts"))
 
+    corrections = _receipt_corrections(conn, receipt)
     conn.close()
 
-    return render_template("billing/receipt_view.html", receipt=receipt)
+    return render_template("billing/receipt_view.html", receipt=receipt, corrections=corrections)
 
 @billing_bp.route("/receipt/<int:receipt_id>/print")
 @login_required
@@ -7007,6 +7018,7 @@ def receipt_print(receipt_id):
           AND students.institute_id = ?
     """, (receipt_id, get_current_institute_id(default=1)))
     receipt = cur.fetchone()
+    corrections = _receipt_corrections(conn, receipt)
     conn.close()
 
     if not receipt:
@@ -7015,7 +7027,7 @@ def receipt_print(receipt_id):
 
     pdf_mode = request.args.get('mode') == 'pdf'
 
-    return render_template("billing/receipt_print.html", receipt=receipt, pdf_mode=pdf_mode)
+    return render_template("billing/receipt_print.html", receipt=receipt, corrections=corrections, pdf_mode=pdf_mode)
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -7196,13 +7208,14 @@ def receipt_public_download(token):
         WHERE receipts.id = ?
     """, (receipt_id,))
     receipt = cur.fetchone()
+    corrections = _receipt_corrections(conn, receipt)
     conn.close()
 
     if not receipt:
         return "Receipt not found.", 404
 
     # Render in PDF-auto-download mode so the student gets a file immediately
-    return render_template("billing/receipt_print.html", receipt=receipt, pdf_mode=True)
+    return render_template("billing/receipt_print.html", receipt=receipt, corrections=corrections, pdf_mode=True)
 
 
 # ── Send Receipt SMS ──────────────────────────────────────────────────────────
