@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% import "course_delivery/_parts.html" as parts %}
+{% block title %}Trainer reference{% endblock %}
+{% block page_title %}Trainer reference{% endblock %}
+{% block extra_css %}{{ parts.styles() }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.trainer_course', batch_id=batch.batch_id, course_id=batch.course_id) }}">← All days of {{ batch.course_title }}</a></p>
+<p class="text-muted small">Only for the trainer. Opening this page is recorded.</p>
+<div class="cd-notes">{{ parts.section_list(sections) }}{{ parts.watermark(user.full_name ~ ' · ' ~ now|format_ist_datetime('%d-%b-%Y')) }}</div>
+{% endblock %}

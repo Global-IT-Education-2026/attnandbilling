@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ batch.batch_name }}{% endblock %}
+{% block page_title %}{{ batch.batch_name }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.batches') }}">← Course Days</a></p>
+<div class="alert alert-info">This batch has an old course. Course Days shows only new courses. Teach this batch on the Classroom Teaching page, as before.</div>
+<p><a class="btn btn-primary" href="{{ url_for('lms_admin.classroom_teach_mode', batch_id=batch.id) }}">Open Classroom Teaching</a></p>
+{% endblock %}

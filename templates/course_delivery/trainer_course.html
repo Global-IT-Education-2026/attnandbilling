@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ batch.batch_name }}{% endblock %}
+{% block page_title %}{{ batch.batch_name }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.batches') }}">← All batches</a></p>
+<h1 class="h4">{{ batch.course_title }}</h1>
+{% if has_reference %}<p><a class="btn btn-outline-primary" href="{{ url_for('course_delivery.trainer_reference', batch_id=batch.batch_id, course_id=batch.course_id) }}">Trainer reference</a></p>{% endif %}
+<ul class="list-group">
+  {% for day in days %}
+  <li class="list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center">
+    <span>Day {{ day.day_number }}: {{ day.title }}
+      {% if day.id in opened %}<span class="badge bg-success">Open for students</span>{% endif %}</span>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('course_delivery.trainer_day', batch_id=batch.batch_id, course_id=batch.course_id, number=day.day_number) }}">Teach<span class="visually-hidden"> Day {{ day.day_number }}</span></a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

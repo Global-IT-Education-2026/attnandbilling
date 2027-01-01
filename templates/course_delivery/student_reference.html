@@ -1,0 +1,12 @@
+{% extends "students/base.html" %}
+{% import "course_delivery/_parts.html" as parts %}
+{% block title %}Course reference{% endblock %}
+{% block page_title %}📘 Course reference{% endblock %}
+{% block extra_css %}{{ parts.styles() }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.student_course', course_id=course.id) }}">← All days of {{ course.title }}</a></p>
+<div class="cd-notes">
+  <div class="cd-html">{{ course.student_reference|safe }}</div>
+  {{ parts.watermark(student.full_name ~ ' · ' ~ student.student_code) }}
+</div>
+{% endblock %}

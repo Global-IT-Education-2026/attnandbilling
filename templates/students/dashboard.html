@@ -6,7 +6,21 @@
 {% if programs %}
   <div class="row g-4">
     {% for program in programs %}
+    {% set new_course = course_delivery_programs().get(program.id) %}
     <div class="col-md-6 col-lg-4">
+      {% if new_course %}
+      <a href="{{ url_for('course_delivery.student_course', course_id=new_course.course_id) }}" class="text-decoration-none">
+        <div class="card h-100 shadow-sm border-0 program-card">
+          <div class="card-body p-4">
+            <div style="font-size:32px; margin-bottom:12px;">📘</div>
+            <h5 class="card-title fw-bold text-dark mb-1">{{ program.program_name }}</h5>
+            {% if program.description %}<p class="text-muted mb-3" style="font-size:13px; line-height:1.5;">{{ program.description|truncate(120) }}</p>{% endif %}
+            <div class="mt-2" style="font-size:12px; color:#6c757d;">📅 {{ new_course.days }} Days</div>
+          </div>
+          <div class="card-footer bg-primary text-white text-center py-2" style="font-size:13px;">Open My Course Days →</div>
+        </div>
+      </a>
+      {% else %}
       {% set target_topic = program.last_topic_id or program.first_topic_id %}
       {% set target_master_topic = program.last_master_topic_id or program.first_master_topic_id %}
       <a href="{{ url_for('students.master_topic_view', program_id=program.id, master_topic_id=target_master_topic) if target_master_topic else (url_for('students.topic_view', topic_id=target_topic) if target_topic else url_for('students.program_view', program_id=program.id)) }}"
@@ -41,6 +55,7 @@
           </div>
         </div>
       </a>
+      {% endif %}
     </div>
     {% endfor %}
   </div>

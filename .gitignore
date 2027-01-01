@@ -281,3 +281,8 @@ scratch/cashfree-production-release/
 # Generated agent artifacts and local runtime uploads (root paths only)
 /brain/
 /uploads/
+
+# Course packages hold answers and paid content. Never commit them.
+/course-packages/
+*ourse_Package*.zip
+*ourse-package*.zip

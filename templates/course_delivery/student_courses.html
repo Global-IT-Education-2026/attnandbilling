@@ -1,0 +1,14 @@
+{% extends "students/base.html" %}
+{% block title %}My Course Days{% endblock %}
+{% block page_title %}📘 My Course Days{% endblock %}
+{% block content %}
+{% if courses %}
+<div class="list-group">
+  {% for course in courses %}
+  <a class="list-group-item list-group-item-action py-3" href="{{ url_for('course_delivery.student_course', course_id=course.id) }}">{{ course.title }}{% if last_dates[course.id] %}<br><span class="small text-muted">Batch completed. Open until {{ last_dates[course.id] }}</span>{% endif %}</a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="alert alert-info">Your course does not have day notes here yet. Please use My Programs, or ask your trainer.</div>
+{% endif %}
+{% endblock %}

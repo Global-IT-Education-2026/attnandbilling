@@ -1,0 +1,84 @@
+{% import "course_delivery/_parts.html" as parts %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Day {{ number }}: {{ title }}</title>
+  <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet">
+  {{ parts.styles() }}
+  <style>
+    body { min-height: 100vh; display: flex; flex-direction: column; }
+    main { flex: 1; padding: 1.5rem; font-size: clamp(1.1rem, 1.8vw, 1.9rem); }
+    main h2 { font-size: 1.5em; }
+    footer { position: sticky; bottom: 0; background: #f8f9fa; border-top: 1px solid #dee2e6; padding: .6rem 1rem; }
+    #clock { font-variant-numeric: tabular-nums; font-size: 1.5rem; min-width: 5.5rem; }
+    #clock.over { color: #b02a37; font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <h1 class="h4 text-muted">Day {{ number }}: {{ title }}</h1>
+  {% for section in sections %}
+  <section class="slide" {% if not loop.first %}hidden{% endif %} tabindex="-1">
+    <h2>{{ section.title }}</h2><div class="cd-html">{{ section.html|safe }}</div>
+  </section>
+  {% else %}<p>There is nothing to show for this day.</p>{% endfor %}
+</main>
+<footer class="d-flex flex-wrap gap-2 align-items-center">
+  <button type="button" class="btn btn-primary" id="back">Back</button>
+  <button type="button" class="btn btn-primary" id="next">Next</button>
+  <span id="place" aria-live="polite"></span>
+  <button type="button" class="btn btn-outline-secondary" id="full">Full screen</button>
+  <span class="ms-auto d-flex flex-wrap gap-2 align-items-center">
+    <label for="minutes">Timer, minutes</label>
+    <input type="number" class="form-control" style="width:5rem" id="minutes" min="1" max="180" value="10">
+    <button type="button" class="btn btn-outline-primary" id="timer">Start timer</button>
+    <span id="clock" role="timer">00:00</span>
+  </span>
+</footer>
+<script>
+(function () {
+  var slides = document.querySelectorAll('.slide'), at = 0, ends = null, tick = null;
+  var byId = function (id) { return document.getElementById(id); };
+  function show(index) {
+    if (!slides.length) { byId('back').disabled = byId('next').disabled = true; return; }
+    at = Math.max(0, Math.min(slides.length - 1, index));
+    slides.forEach(function (slide, i) { slide.hidden = i !== at; });
+    byId('back').disabled = at === 0;
+    byId('next').disabled = at === slides.length - 1;
+    byId('place').textContent = (at + 1) + ' of ' + slides.length;
+    window.scrollTo(0, 0);
+  }
+  byId('back').onclick = function () { show(at - 1); };
+  byId('next').onclick = function () { show(at + 1); };
+  byId('full').onclick = function () {
+    if (document.fullscreenElement) { document.exitFullscreen(); } else { document.documentElement.requestFullscreen(); }
+  };
+  document.addEventListener('fullscreenchange', function () {
+    byId('full').textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen';
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.target.tagName === 'INPUT') { return; }
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') { show(at + 1); }
+    if (event.key === 'ArrowLeft' || event.key === 'PageUp') { show(at - 1); }
+  });
+  function draw() {
+    var left = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+    byId('clock').textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+    byId('clock').classList.toggle('over', left === 0);
+    if (left === 0) { stop(); byId('clock').textContent = 'Time up'; }
+  }
+  function stop() { clearInterval(tick); tick = null; byId('timer').textContent = 'Start timer'; }
+  byId('timer').onclick = function () {
+    if (tick) { stop(); return; }
+    var minutes = Math.max(1, Math.min(180, Number(byId('minutes').value) || 10));
+    ends = Date.now() + minutes * 60000;
+    byId('timer').textContent = 'Stop timer';
+    tick = setInterval(draw, 250); draw();
+  };
+  show(0);
+})();
+</script>
+</body>
+</html>

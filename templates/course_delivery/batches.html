@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Course Days{% endblock %}
+{% block page_title %}Course Days{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap gap-2 justify-content-between mb-3">
+  <p class="mb-0">Choose your batch.</p>
+  {% if user.role == 'admin' %}<a class="btn btn-outline-primary" href="{{ url_for('course_delivery.import_package') }}">Import a course</a>{% endif %}
+</div>
+{% if batches %}
+<div class="list-group">
+  {% for batch in batches %}
+  <a class="list-group-item list-group-item-action" href="{{ url_for('course_delivery.trainer_course', batch_id=batch.batch_id, course_id=batch.course_id) }}">
+    <strong>{{ batch.batch_name }}</strong> — {{ batch.course_title }}<br>
+    <span class="text-muted small">{{ batch.branch_name }}{% if batch.start_time %} · {{ batch.start_time|format_time }}{% if batch.end_time %} to {{ batch.end_time|format_time }}{% endif %}{% endif %}</span>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="alert alert-info">None of your active batches has a new course. Batches with old courses stay on the Classroom Teaching page.</div>
+{% endif %}
+{% endblock %}

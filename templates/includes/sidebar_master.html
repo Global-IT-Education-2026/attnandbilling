@@ -6,7 +6,7 @@
 {% set admissions_active = (ep.startswith('leads.') and ep != 'leads.reports') or ep.startswith('meta_leads.') %}
 {% set attendance_report_endpoints = ['attendance.daily_report', 'attendance.monthly_summary', 'attendance.defaulters'] %}
 {% set students_active = (ep.startswith('attendance.') and ep not in attendance_report_endpoints) or ep.startswith('billing.students') or ep.startswith('billing.student_') or ep == 'billing.institute_day_overview' %}
-{% set lms_active = ep.startswith('lms_admin.') or ep.startswith('exams.') or ep.startswith('billing.courses') or ep.startswith('billing.course_') or ep.startswith('certificates.') %}
+{% set lms_active = ep.startswith('lms_admin.') or ep.startswith('course_delivery.') or ep.startswith('exams.') or ep.startswith('billing.courses') or ep.startswith('billing.course_') or ep.startswith('certificates.') %}
 {% set finance_active = (ep.startswith('billing.') and ep != 'billing.reminder_dashboard' and not ep.startswith('billing.students') and not ep.startswith('billing.student_') and not ep.startswith('billing.courses') and not ep.startswith('billing.course_')) or ep.startswith('baddebt.') %}
 {% set reports_active = (ep.startswith('reports.') and ep != 'reports.import_page') or ep == 'leads.reports' or ep in attendance_report_endpoints %}
 {% set admin_active = ((ep.startswith('core.') and ep != 'core.dashboard') or ep.startswith('assets.') or ep.startswith('import_export.') or ep == 'billing.reminder_dashboard' or ep == 'reports.import_page') %}
@@ -151,6 +151,7 @@
       <div class="erp-module-menu">
         <a class="nav-link {{ 'active' if ep == 'lms_admin.dashboard' else '' }}" href="{{ url_for('lms_admin.dashboard') }}">LMS Dashboard</a>
         <a class="nav-link {{ 'active' if ep in ['lms_admin.classroom_teaching_dashboard', 'lms_admin.classroom_teach_mode'] else '' }}" href="{{ url_for('lms_admin.classroom_teaching_dashboard') }}">🎓 Classroom Teaching Mode</a>
+        <a class="nav-link {{ 'active' if ep.startswith('course_delivery.') else '' }}" href="{{ url_for('course_delivery.batches') }}">Course Days</a>
         <a class="nav-link {{ 'active' if ep in ['billing.courses', 'billing.course_new', 'billing.course_edit'] else '' }}" href="{{ url_for('billing.courses') }}">Courses</a>
         <a class="nav-link {{ 'active' if ep in ['lms_admin.list_programs', 'lms_admin.program_new', 'lms_admin.program_edit', 'lms_admin.program_view', 'lms_admin.list_chapters', 'lms_admin.list_program_chapter_topics', 'lms_admin.list_program_resources', 'lms_admin.add_program_resource', 'lms_admin.edit_program_resource'] else '' }}" href="{{ url_for('lms_admin.list_programs') }}">Programs</a>
         <a class="nav-link {{ 'active' if ep in ['lms_admin.list_master_chapters', 'lms_admin.master_chapter_new', 'lms_admin.master_chapter_edit', 'lms_admin.list_master_topics', 'lms_admin.master_topic_new', 'lms_admin.master_topic_edit', 'lms_admin.list_master_topic_contents', 'lms_admin.master_content_new'] else '' }}" href="{{ url_for('lms_admin.list_master_chapters') }}">Master Library</a>
