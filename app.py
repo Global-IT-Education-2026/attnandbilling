@@ -25,6 +25,7 @@ from modules.notifications import notifications_bp
 from modules.smart_counselling import smart_counselling_bp
 from modules.accuracy.routes import accuracy_bp
 from modules.meta_leads import meta_leads_bp
+from modules.course_delivery import course_delivery_bp
 from modules.core.utils import login_required
 from services.tenant_context import init_tenant_context
 
@@ -151,6 +152,7 @@ def create_app():
     from modules.hr import hr_bp
     app.register_blueprint(hr_bp)
     app.register_blueprint(meta_leads_bp)
+    app.register_blueprint(course_delivery_bp)
     from modules.notifications.database import init_notification_database
     init_notification_database()
     from modules.certificates.routes import certificates_bp
@@ -263,6 +265,7 @@ def create_app():
             or request.endpoint.startswith("import_export.")
             or request.endpoint.startswith("smart_counselling.")
             or request.endpoint.startswith("meta_leads.")
+            or request.endpoint.startswith("course_delivery.")
         ):
             return None
         abort(403)
@@ -282,6 +285,7 @@ def create_app():
         "certificates": "certificates",
         "smart_counselling": "smart_counselling",
         "meta_leads": "crm",
+        "course_delivery": "lms",
     }
 
     @app.before_request

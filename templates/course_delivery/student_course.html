@@ -1,0 +1,24 @@
+{% extends "students/base.html" %}
+{% block title %}{{ course.title }}{% endblock %}
+{% block page_title %}📘 {{ course.title }}{% endblock %}
+{% block content %}
+<p>Your trainer opens each day in class. An open day has notes and practice files.</p>
+{% if last_date %}
+<div class="alert alert-info">Your batch is completed. You can read its notes and download its files until <strong>{{ last_date }}</strong>.</div>
+{% endif %}
+{% if opened and course.student_reference %}
+<p><a class="btn btn-outline-primary" href="{{ url_for('course_delivery.student_reference', course_id=course.id) }}">Open the course reference</a></p>
+{% endif %}
+<ul class="list-group">
+  {% for day in days %}
+  <li class="list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center">
+    <span>Day {{ day.day_number }}: {{ day.title }}</span>
+    {% if day.id in opened %}
+    <a class="btn btn-primary btn-sm" href="{{ url_for('course_delivery.student_day', course_id=course.id, number=day.day_number) }}">Open<span class="visually-hidden"> Day {{ day.day_number }}</span></a>
+    {% else %}
+    <span class="text-muted small">Not open yet</span>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

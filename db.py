@@ -2841,6 +2841,9 @@ def init_db():
     from services.website_batches import init_sqlite_schema as init_website_batch_schema
     init_website_batch_schema(conn)
 
+    from modules.course_delivery.schema import init_sqlite_schema as init_course_delivery_schema
+    init_course_delivery_schema(conn)
+
     # ---------- SMART COUNSELLING PHASE 2 ----------
     from modules.smart_counselling.schema import ensure_smart_counselling_schema
     ensure_smart_counselling_schema(conn)

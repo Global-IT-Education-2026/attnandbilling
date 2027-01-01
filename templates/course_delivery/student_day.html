@@ -1,0 +1,41 @@
+{% extends "students/base.html" %}
+{% import "course_delivery/_parts.html" as parts %}
+{% block title %}Day {{ day.day_number }}{% endblock %}
+{% block page_title %}📘 Day {{ day.day_number }}{% endblock %}
+{% block extra_css %}{{ parts.styles() }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.student_course', course_id=course.id) }}">← All days of {{ course.title }}</a></p>
+<h1 class="h4">Day {{ day.day_number }}: {{ day.title }}</h1>
+{% if day.book_page %}<p>Printed book: page {{ day.book_page }}</p>{% endif %}
+
+{% if files %}
+<div class="card mb-3">
+  <div class="card-body">
+    <h2 class="h5">Practice files</h2>
+    <ul class="list-group mb-3">
+      {% for file in files %}
+      <li class="list-group-item cd-file">
+        <div><strong>{{ file.file_name }}</strong> <span class="text-muted">({{ parts.size(file.size_bytes) }})</span></div>
+        <a class="btn btn-primary btn-sm" href="{{ url_for('course_delivery.student_file', course_id=course.id, file_id=file.id) }}">Download<span class="visually-hidden"> {{ file.file_name }}</span></a>
+      </li>
+      {% endfor %}
+    </ul>
+    <details>
+      <summary>How to save and open a zip file</summary>
+      <ol class="mt-2 mb-0">
+        <li>Click Download. The file goes to the Downloads folder.</li>
+        <li>Open the Downloads folder and right-click the zip file.</li>
+        <li>Choose Extract All.</li>
+        <li>Click Browse, choose Documents, and click Extract.</li>
+        <li>Work on the files in Documents, not inside the zip file.</li>
+      </ol>
+    </details>
+  </div>
+</div>
+{% endif %}
+
+<div class="cd-notes">
+  <div class="cd-html">{{ day.notes_html|safe }}</div>
+  {{ parts.watermark(student.full_name ~ ' · ' ~ student.student_code) }}
+</div>
+{% endblock %}

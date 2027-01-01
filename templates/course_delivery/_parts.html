@@ -1,0 +1,31 @@
+{% macro styles() %}
+<style>
+  .cd-notes { position: relative; background: #fff; border: 1px solid #dee2e6; border-radius: 8px; padding: 1.25rem; min-height: 150px; overflow: hidden; overflow-wrap: break-word; }
+  .cd-mark { position: absolute; inset: 0; pointer-events: none; background-repeat: repeat; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .cd-html table { border-collapse: collapse; margin: .75rem 0; display: block; max-width: 100%; overflow-x: auto; }
+  .cd-html th, .cd-html td { border: 1px solid #adb5bd; padding: .35rem .6rem; vertical-align: top; }
+  .cd-html th { background: #f1f3f5; }
+  .cd-html pre { background: #f6f8fa; padding: .75rem; overflow-x: auto; }
+  .cd-html blockquote { border-left: 4px solid #adb5bd; padding-left: .75rem; }
+  .cd-html .scroll { overflow-x: auto; }
+  .cd-html .check { border-left: 4px solid #198754; background: #f0f9f4; padding: .5rem .75rem; }
+  .cd-file { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; }
+  .cd-file > div { min-width: 0; overflow-wrap: anywhere; }
+</style>
+{% endmacro %}
+
+{% macro watermark(text) %}
+{% set picture %}<svg xmlns="http://www.w3.org/2000/svg" width="340" height="130"><text x="10" y="115" transform="rotate(-18 10 115)" font-family="sans-serif" font-size="15" fill="#000" fill-opacity="0.09">{{ text }}</text></svg>{% endset %}
+<div class="cd-mark" aria-hidden="true" style="background-image:url('data:image/svg+xml,{{ picture|string|urlencode }}')"></div>
+{% endmacro %}
+
+{% macro size(bytes) %}{% if bytes >= 1048576 %}{{ '%.1f'|format(bytes / 1048576) }} MB{% else %}{{ [1, (bytes / 1024)|round|int]|max }} KB{% endif %}{% endmacro %}
+
+{# The text of sections was cleaned with the allow list when it was imported. #}
+{% macro section_list(sections) %}
+{% for section in sections %}
+<section class="mb-4"><h2 class="h5">{{ section.title }}</h2><div class="cd-html">{{ section.html|safe }}</div></section>
+{% else %}
+<p class="text-muted mb-0">There is nothing here for this day.</p>
+{% endfor %}
+{% endmacro %}

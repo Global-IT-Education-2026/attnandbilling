@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Import a course{% endblock %}
+{% block page_title %}Import a course{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.batches') }}">← Course Days</a></p>
+<form method="post" enctype="multipart/form-data" class="card card-body" style="max-width:640px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="mb-3">
+    <label class="form-label" for="program_id">LMS program</label>
+    <select class="form-select" id="program_id" name="program_id" required>
+      <option value="">Choose a program</option>
+      {% for program in programs %}<option value="{{ program.id }}">{{ program.program_name }}{% if program.id in courses %} (imported {{ courses[program.id].imported_at|format_ist_datetime('%d-%b-%Y') }}){% elif program.id in old_programs %} (old course with chapters){% endif %}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="package">Course package (zip, up to {{ max_mb }} MB)</label>
+    <input class="form-control" type="file" id="package" name="package" accept=".zip" required>
+  </div>
+  <p class="text-muted small">The package is checked first. Nothing changes until you confirm the summary on the next page.</p>
+  <div><button type="submit" class="btn btn-primary">Check the package</button></div>
+</form>
+{% if courses %}
+<h2 class="h5 mt-4">New courses</h2>
+<ul class="list-group" style="max-width:640px">
+  {% for course in courses.values() %}
+  <li class="list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center"><span>{{ course.title }}</span>
+    <a class="btn btn-outline-danger btn-sm" href="{{ url_for('course_delivery.remove_course', course_id=course.id) }}">Remove<span class="visually-hidden"> {{ course.title }}</span></a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

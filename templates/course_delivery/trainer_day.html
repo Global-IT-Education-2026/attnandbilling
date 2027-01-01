@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% import "course_delivery/_parts.html" as parts %}
+{% set here = {'batch_id': batch.batch_id, 'course_id': batch.course_id, 'number': day.day_number} %}
+{% block title %}Day {{ day.day_number }}{% endblock %}
+{% block page_title %}{{ batch.batch_name }} — Day {{ day.day_number }}{% endblock %}
+{% block extra_css %}{{ parts.styles() }}{% endblock %}
+{% macro switch(is_open, what, file_id=None) %}
+<form method="post" action="{{ url_for('course_delivery.change_opening', action='close' if is_open else 'open', **here) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if file_id %}<input type="hidden" name="file_id" value="{{ file_id }}">{% endif %}
+  <button type="submit" class="btn btn-sm {{ 'btn-outline-danger' if is_open else 'btn-success' }}">{{ 'Close' if is_open else 'Open' }} {{ what }}</button>
+</form>
+{% endmacro %}
+{% macro state(opening) %}
+{% if opening %}<span class="badge bg-success">Open</span> <span class="small text-muted">since {{ opening.opened_at|format_ist_datetime('%d-%b-%Y %I:%M %p') }}, by {{ opening.opened_by_name or 'unknown' }}</span>{% else %}<span class="badge bg-secondary">Closed</span>{% endif %}
+{% endmacro %}
+{% block content %}
+<p><a href="{{ url_for('course_delivery.trainer_course', batch_id=batch.batch_id, course_id=batch.course_id) }}">← All days of {{ batch.course_title }}</a></p>
+<h1 class="h4">Day {{ day.day_number }}: {{ day.title }}</h1>
+{% if day.book_page %}<p>Printed book: page {{ day.book_page }}</p>{% endif %}
+
+<div class="card mb-3"><div class="card-body">
+  <h2 class="h5">For the students of {{ batch.batch_name }}</h2>
+  <div class="cd-file mb-2">
+    <div>Notes and files of this day: {{ state(live.get(0)) }}</div>
+    {{ switch(0 in live, 'files and notes') }}
+  </div>
+  {% if files %}
+  <ul class="list-group">
+    {% for file in files %}
+    <li class="list-group-item cd-file">
+      <div>
+        <a href="{{ url_for('course_delivery.trainer_file', batch_id=batch.batch_id, course_id=batch.course_id, file_id=file.id) }}">{{ file.file_name }}</a>
+        <span class="text-muted">({{ parts.size(file.size_bytes) }})</span><br>
+        {% if file.opens == 'by_trainer' %}<strong>Open this file yourself: {{ file.opens_when }}</strong><br>{{ state(live.get(file.id)) }}
+        {% else %}<span class="small text-muted">Opens together with the day</span>{% endif %}
+      </div>
+      {% if file.opens == 'by_trainer' %}
+        {% if 0 in live %}{{ switch(file.id in live, 'this file', file.id) }}{% else %}<span class="small text-muted">Open the day first</span>{% endif %}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div></div>
+
+<nav aria-label="Day content"><ul class="nav nav-tabs mb-3">
+  {% for key, label in tabs.items() %}
+  <li class="nav-item"><a class="nav-link {{ 'active' if key == tab }}" {% if key == tab %}aria-current="page"{% endif %} href="{{ url_for('course_delivery.trainer_day', tab=key, **here) }}">{{ label }}</a></li>
+  {% endfor %}
+</ul></nav>
+
+{% if tab == 'after' %}
+<div class="d-flex flex-wrap gap-2">
+  <a class="btn btn-primary" href="{{ url_for('attendance.mark_attendance', batch_id=batch.batch_id, branch_id=batch.branch_id) }}">Mark attendance</a>
+  <a class="btn btn-outline-primary" href="{{ url_for('lms_admin.classroom_teach_mode', batch_id=batch.batch_id, show_students=1) }}">Students of this batch</a>
+</div>
+{% else %}
+{% if tab == 'show' %}
+<p><a class="btn btn-primary" target="_blank" rel="noopener" href="{{ url_for('course_delivery.class_window', **here) }}">Open the class window</a>
+  <span class="small text-muted">It opens in its own window. Move it to the projector. It has no notes and no answers.</span></p>
+{% else %}
+<p class="text-muted small">Only for the trainer. Do not show this tab on the projector. Opening it is recorded.</p>
+{% endif %}
+<div class="cd-notes">
+  {{ parts.section_list(sections) }}
+  {% if tab != 'show' %}{{ parts.watermark(user.full_name ~ ' · ' ~ now|format_ist_datetime('%d-%b-%Y')) }}{% endif %}
+</div>
+{% endif %}
+{% endblock %}

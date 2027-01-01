@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Remove a course package{% endblock %}
+{% block page_title %}Remove a course package{% endblock %}
+{% block content %}
+<h1 class="h4">{{ course.title }}</h1>
+<p>Program: <strong>{{ program.program_name }}</strong> · {{ days|length }} days</p>
+<div class="alert alert-warning">
+  <strong>After you remove the package:</strong>
+  <ul class="mb-0">
+    <li>This program uses the old pages again. {% if old_chapters %}It has {{ old_chapters }} old chapter{{ '' if old_chapters == 1 else 's' }}.{% else %}<strong>It has no old chapters, so its students will see an empty course.</strong>{% endif %}</li>
+    <li>Students and trainers can no longer open its day notes and files. All days are closed.</li>
+    <li>The record of openings and downloads stays.</li>
+    <li>To use the course days again, import the package again and open the days again.</li>
+  </ul>
+</div>
+{% if batches %}<p>Active batches with this course: {% for batch in batches %}{{ batch.batch_name }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+<div class="d-flex flex-wrap gap-2">
+  <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-danger">Remove the package</button></form>
+  <a class="btn btn-outline-secondary" href="{{ url_for('course_delivery.import_package') }}">Keep it</a>
+</div>
+{% endblock %}

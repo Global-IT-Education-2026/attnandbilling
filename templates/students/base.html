@@ -205,6 +205,11 @@
   <a href="{{ url_for('students.dashboard') }}" class="{% if request.endpoint == 'students.dashboard' %}active{% endif %}">
     <span class="nav-icon">🏠</span><span class="nav-label">My Programs</span>
   </a>
+  {% if course_delivery_programs() %}
+  <a href="{{ url_for('course_delivery.student_courses') }}" class="{% if request.endpoint and request.endpoint.startswith('course_delivery.') %}active{% endif %}">
+    <span class="nav-icon">📘</span><span class="nav-label">My Course Days</span>
+  </a>
+  {% endif %}
   <a href="{{ url_for('students.profile') }}" class="{% if request.endpoint == 'students.profile' %}active{% endif %}">
     <span class="nav-icon">👤</span><span class="nav-label">My Profile</span>
   </a>
