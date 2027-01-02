@@ -381,7 +381,7 @@
         <button type="submit" class="btn btn-primary">
           {% if edit %}💾 Update Batch{% else %}➕ Create Batch{% endif %}
         </button>
-        <a href="{% if batch %}{{ url_for('attendance.view_batch', batch_id=batch.id) }}{% else %}{{ url_for('attendance.list_batches') }}{% endif %}" 
+        <a href="{% if edit %}{{ url_for('attendance.view_batch', batch_id=batch.id) }}{% else %}{{ url_for('attendance.list_batches') }}{% endif %}" 
            class="btn btn-outline-secondary">
           Cancel
         </a>
