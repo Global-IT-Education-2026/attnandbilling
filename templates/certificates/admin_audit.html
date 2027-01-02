@@ -9,7 +9,7 @@
   <div class="col-lg-4 mb-4">
     <div class="card shadow-sm border-0 p-4 bg-light">
       <h5 class="fw-bold mb-3">Certificate Details</h5>
-      <table class="table table-sm table-borderless small mb-0">
+      <table class="table table-sm table-borderless small mb-0" style="overflow-wrap: anywhere;">
         <tr>
           <th class="w-40 text-muted">Certificate Number</th>
           <td class="fw-bold text-primary">{{ cert.certificate_number }}</td>
@@ -56,7 +56,7 @@
   <div class="col-lg-8">
     <div class="card shadow-sm border-0 p-4">
       <h5 class="fw-bold mb-4">Action History Logs</h5>
-      <div class="table-responsive">
+      <div class="table-responsive" tabindex="0" role="region" aria-label="Certificate audit history, horizontally scrollable">
         <table class="table table-hover table-striped small align-middle">
           <thead class="table-dark">
             <tr>
@@ -74,13 +74,18 @@
                 <tr>
                   <td class="text-nowrap">{{ log.created_at }}</td>
                   <td>
-                    <span class="badge bg-primary">{{ log.action }}</span>
+                    {% set action_colors = {'Marked Printed': 'primary', 'Reprinted': 'info text-dark',
+                                            'Marked Distributed': 'success', 'Fulfillment Reverted': 'warning text-dark',
+                                            'Printed': 'secondary'} %}
+                    <span class="badge bg-{{ action_colors.get(log.action, 'primary') }}">
+                      {{ 'Browser Print' if log.action == 'Printed' else log.action }}
+                    </span>
                   </td>
                   <td>
                     {% if log.previous_status or log.new_status %}
-                      <span class="text-muted small">{{ log.previous_status or 'None' }}</span> 
+                      <span class="text-muted small">{{ fulfillment_labels.get(log.previous_status, log.previous_status or 'None') }}</span>
                       <span class="mx-1">→</span>
-                      <span class="fw-semibold text-dark">{{ log.new_status or 'None' }}</span>
+                      <span class="fw-semibold text-dark">{{ fulfillment_labels.get(log.new_status, log.new_status or 'None') }}</span>
                     {% else %}
                       <span class="text-muted">-</span>
                     {% endif %}
@@ -90,7 +95,8 @@
                   <td>
                     <div class="text-muted" style="font-size: 10px;" title="{{ log.user_agent }}">
                       <strong>IP:</strong> {{ log.ip_address or 'Unknown' }}<br>
-                      <strong>UA:</strong> {{ log.user_agent[:40] }}{% if log.user_agent|length > 40 %}...{% endif %}
+                      {% set agent = log.user_agent or '' %}
+                      <strong>UA:</strong> {{ agent[:40] }}{% if agent|length > 40 %}...{% endif %}
                     </div>
                   </td>
                 </tr>

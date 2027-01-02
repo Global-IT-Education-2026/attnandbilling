@@ -15,6 +15,7 @@ from services.branch_exam_grading import requires_staff_grading
 from .verifier import verify_certificate_number, verify_certificate_signed
 from .generator import get_certificate_render_data
 from .audit import log_certificate_action
+from . import fulfillment
 
 # ---------------------------------------------------------------------------
 # Student Portal Auth Helper
@@ -30,6 +31,25 @@ def _get_client_info():
         ip = ip.split(',')[0].strip()
     ua = request.headers.get('User-Agent', '')
     return ip, ua
+
+
+def _certificate_actor(conn, institute_id):
+    """Resolve current staff privileges from the account and institute membership."""
+    if (not session.get("user_id") or session.get("institute_id") != institute_id
+            or session.get("support_session_id") or session.get("platform_account_id")):
+        return None
+    actor = conn.execute(
+        """SELECT u.id, u.role
+           FROM users u
+           JOIN institute_memberships m ON m.user_id = u.id AND m.institute_id = u.institute_id
+           WHERE u.id = ? AND u.institute_id = ? AND u.is_active = 1 AND m.is_active = 1
+             AND ((u.role = 'admin' AND m.membership_role = 'institute_admin')
+               OR (u.role = 'staff' AND m.membership_role = 'staff'))""",
+        (session["user_id"], institute_id),
+    ).fetchone()
+    if not actor or actor["role"] != session.get("role"):
+        return None
+    return actor
 
 # ---------------------------------------------------------------------------
 # Public Verification Page
@@ -87,31 +107,43 @@ def verify_certificate_qr(cert_id, token):
 # ---------------------------------------------------------------------------
 @certificates_bp.route("/api/certificates/<int:cert_id>/log-action", methods=["POST"])
 def api_log_action(cert_id):
-    action = request.json.get("action")
+    data = request.get_json(silent=True)
+    action = data.get("action") if isinstance(data, dict) else None
     if action not in ("Downloaded", "Printed", "Viewed"):
         return jsonify({"success": False, "error": "Invalid action"}), 400
 
     conn = get_conn()
     try:
-        # Check permissions: caller must be admin OR the student mapped to the cert
-        cert = conn.execute("SELECT student_id FROM certificates WHERE id = ?", (cert_id,)).fetchone()
+        institute_id = get_current_institute_id(default=1)
+        cert = conn.execute(
+            """SELECT c.student_id, s.portal_enabled, s.status AS student_status
+               FROM certificates c
+               JOIN students s ON s.id = c.student_id AND s.institute_id = c.institute_id
+               WHERE c.id = ? AND c.institute_id = ?""",
+            (cert_id, institute_id),
+        ).fetchone()
         if not cert:
             return jsonify({"success": False, "error": "Certificate not found"}), 404
 
-        is_admin = session.get("user_id") is not None and session.get("role") in ("admin", "staff")
-        is_student = session.get("student_id") == cert["student_id"]
-
-        if not is_admin and not is_student:
+        user_id = None
+        if session.get("user_id") is not None:
+            actor = _certificate_actor(conn, institute_id)
+            if not actor:
+                return jsonify({"success": False, "error": "Unauthorized"}), 403
+            user_id = actor["id"]
+        elif not (session.get("student_id") == cert["student_id"]
+                  and session.get("institute_id") == institute_id
+                  and cert["portal_enabled"] and cert["student_status"] != "dropped"):
             return jsonify({"success": False, "error": "Unauthorized"}), 403
 
         ip, ua = _get_client_info()
-        user_id = session.get("user_id")
         
         log_certificate_action(
             conn, cert_id, action,
             performed_by=user_id,
             ip_address=ip,
-            user_agent=ua
+            user_agent=ua,
+            institute_id=institute_id,
         )
         conn.commit()
         return jsonify({"success": True})
@@ -312,76 +344,166 @@ def _get_client_info():
 def admin_list():
     conn = get_conn()
     try:
-        cur = conn.cursor()
-        current_inst = get_current_institute_id(default=1)
+        institute_id = get_current_institute_id(default=1)
+        actor = _certificate_actor(conn, institute_id)
+        if not actor:
+            abort(403)
+        filters = {
+            name: request.args.get(name, "").strip()
+            for name in ("student", "course", "branch", "status", "fulfillment")
+        }
+        available = fulfillment.tracking_available(conn)
+        if not available or filters["fulfillment"] not in fulfillment.LABELS:
+            filters["fulfillment"] = ""
 
-        # 1. Fetch search filters
-        student_filter = request.args.get("student", "").strip()
-        course_filter = request.args.get("course", "").strip()
-        branch_filter = request.args.get("branch", "").strip()
-        status_filter = request.args.get("status", "").strip()
+        from_clause = """
+            FROM certificates c
+            JOIN students s ON s.id = c.student_id AND s.institute_id = c.institute_id
+            JOIN courses cr ON cr.id = c.course_id AND cr.institute_id = c.institute_id
+            LEFT JOIN branches b ON b.id = s.branch_id AND b.institute_id = c.institute_id
+        """
+        select = """
+            SELECT c.*, cr.course_name, s.full_name AS student_name, s.student_code, b.branch_name
+        """
+        if available:
+            select += """,
+                COALESCE(f.fulfillment_status, 'pending_print') AS physical_status,
+                f.print_count, f.printed_at, f.distributed_at, f.handover_mode,
+                f.received_by, f.reference_note
+            """
+            from_clause += """
+                LEFT JOIN certificate_fulfillment f
+                  ON f.certificate_id = c.id AND f.institute_id = c.institute_id
+            """
 
-        # Build dynamic query
-        query_parts = ["SELECT c.*, cr.course_name, s.full_name AS student_name, s.student_code, b.branch_name FROM certificates c JOIN students s ON s.id = c.student_id JOIN courses cr ON cr.id = c.course_id LEFT JOIN branches b ON b.id = s.branch_id"]
-        where_parts = ["(c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))"]
-        params = [current_inst, current_inst]
+        scope = "c.institute_id = ?"
+        where = [scope]
+        params = [institute_id]
+        if filters["student"]:
+            where.append("(s.full_name LIKE ? OR s.student_code LIKE ?)")
+            params.extend([f"%{filters['student']}%"] * 2)
+        for name, column in (("course", "cr.course_name"), ("branch", "b.branch_name")):
+            if filters[name]:
+                where.append(f"{column} LIKE ?")
+                params.append(f"%{filters[name]}%")
+        if filters["status"]:
+            where.append("c.status = ?")
+            params.append(filters["status"])
+        if filters["fulfillment"]:
+            where.append("COALESCE(f.fulfillment_status, 'pending_print') = ?")
+            params.append(filters["fulfillment"])
+            if filters["fulfillment"] == "pending_print":
+                where.append("c.status = 'Active'")
+        rows = conn.execute(
+            f"{select} {from_clause} WHERE {' AND '.join(where)} ORDER BY c.issue_date DESC, c.id DESC",
+            params,
+        ).fetchall()
+        certs = [dict(row) for row in rows]
+        if available:
+            for cert in certs:
+                cert["print_date"] = fulfillment.display_date(cert["printed_at"])
+                cert["handover_date"] = fulfillment.display_date(cert["distributed_at"])
 
-        if student_filter:
-            where_parts.append("(s.full_name LIKE ? OR s.student_code LIKE ?)")
-            params.extend([f"%{student_filter}%", f"%{student_filter}%"])
-        if course_filter:
-            where_parts.append("cr.course_name LIKE ?")
-            params.append(f"%{course_filter}%")
-        if branch_filter:
-            where_parts.append("b.branch_name LIKE ?")
-            params.append(f"%{branch_filter}%")
-        if status_filter:
-            where_parts.append("c.status = ?")
-            params.append(status_filter)
+        today = datetime.datetime.now(fulfillment.IST).date().isoformat()
+        metrics = dict(conn.execute(
+            f"""SELECT COUNT(*) AS total_issued,
+                       COUNT(CASE WHEN c.issue_date = ? THEN 1 END) AS issued_today,
+                       COUNT(CASE WHEN c.issue_date LIKE ? THEN 1 END) AS issued_month,
+                       COUNT(CASE WHEN c.status = 'Revoked' THEN 1 END) AS revoked_count,
+                       COUNT(CASE WHEN c.status = 'Re-issued' THEN 1 END) AS reissued_count
+                {from_clause} WHERE {scope}""",
+            (today, today[:7] + "%", institute_id),
+        ).fetchone())
+        events = conn.execute(
+            f"""SELECT l.action, COUNT(*) AS count
+                {from_clause}
+                JOIN certificate_audit_logs l ON l.certificate_id = c.id
+                WHERE {scope} AND l.action IN ('Verified', 'Downloaded', 'Printed')
+                GROUP BY l.action""",
+            (institute_id,),
+        ).fetchall()
+        audit_counts = {row["action"]: row["count"] for row in events}
+        fulfillment_counts = dict.fromkeys(fulfillment.LABELS, 0)
+        if available:
+            counts = conn.execute(
+                f"""SELECT COALESCE(f.fulfillment_status, 'pending_print') AS physical_status,
+                           COUNT(*) AS count
+                    {from_clause}
+                    WHERE {scope} AND (f.fulfillment_status IN ('printed', 'distributed') OR c.status = 'Active')
+                    GROUP BY COALESCE(f.fulfillment_status, 'pending_print')""",
+                (institute_id,),
+            ).fetchall()
+            fulfillment_counts.update((row["physical_status"], row["count"]) for row in counts)
 
-        query_parts.append("WHERE " + " AND ".join(where_parts))
-        query_parts.append("ORDER BY c.issue_date DESC, c.id DESC")
-        certs = cur.execute(" ".join(query_parts), params).fetchall()
-
-        # 2. Fetch metrics
-        total_issued = cur.execute("SELECT COUNT(*) AS count FROM certificates c JOIN students s ON s.id = c.student_id WHERE (c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))", (current_inst, current_inst)).fetchone()["count"]
-
-        today_date = datetime.date.today().isoformat()
-        issued_today = cur.execute("SELECT COUNT(*) AS count FROM certificates c JOIN students s ON s.id = c.student_id WHERE c.issue_date = ? AND (c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))", (today_date, current_inst, current_inst)).fetchone()["count"]
-
-        this_month_prefix = today_date[:7] + "%"
-        issued_month = cur.execute("SELECT COUNT(*) AS count FROM certificates c JOIN students s ON s.id = c.student_id WHERE c.issue_date LIKE ? AND (c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))", (this_month_prefix, current_inst, current_inst)).fetchone()["count"]
-
-        revoked_count = cur.execute("SELECT COUNT(*) AS count FROM certificates c JOIN students s ON s.id = c.student_id WHERE c.status = 'Revoked' AND (c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))", (current_inst, current_inst)).fetchone()["count"]
-        reissued_count = cur.execute("SELECT COUNT(*) AS count FROM certificates c JOIN students s ON s.id = c.student_id WHERE c.status = 'Re-issued' AND (c.institute_id = ? OR (c.institute_id IS NULL AND s.institute_id = ?))", (current_inst, current_inst)).fetchone()["count"]
-
-        # Operational verification metrics from audit log
-        verifications = cur.execute("SELECT COUNT(*) AS count FROM certificate_audit_logs cal JOIN certificates c ON c.id = cal.certificate_id JOIN students s ON s.id = c.student_id WHERE cal.action = 'Verified' AND (cal.institute_id = ? OR c.institute_id = ? OR s.institute_id = ?)", (current_inst, current_inst, current_inst)).fetchone()["count"]
-        downloads = cur.execute("SELECT COUNT(*) AS count FROM certificate_audit_logs cal JOIN certificates c ON c.id = cal.certificate_id JOIN students s ON s.id = c.student_id WHERE cal.action = 'Downloaded' AND (cal.institute_id = ? OR c.institute_id = ? OR s.institute_id = ?)", (current_inst, current_inst, current_inst)).fetchone()["count"]
-        prints = cur.execute("SELECT COUNT(*) AS count FROM certificate_audit_logs cal JOIN certificates c ON c.id = cal.certificate_id JOIN students s ON s.id = c.student_id WHERE cal.action = 'Printed' AND (cal.institute_id = ? OR c.institute_id = ? OR s.institute_id = ?)", (current_inst, current_inst, current_inst)).fetchone()["count"]
-        views = cur.execute("SELECT COUNT(*) AS count FROM certificate_audit_logs cal JOIN certificates c ON c.id = cal.certificate_id JOIN students s ON s.id = c.student_id WHERE cal.action = 'Viewed' AND (cal.institute_id = ? OR c.institute_id = ? OR s.institute_id = ?)", (current_inst, current_inst, current_inst)).fetchone()["count"]
-
-        # Fetch branches and courses for dropdown filters
-        branches = cur.execute("SELECT branch_name FROM branches WHERE is_active = 1 AND institute_id = ?", (current_inst,)).fetchall()
-        courses = cur.execute("SELECT course_name FROM courses WHERE is_active = 1").fetchall()
-
+        branches = conn.execute(
+            "SELECT branch_name FROM branches WHERE is_active = 1 AND institute_id = ? ORDER BY branch_name",
+            (institute_id,),
+        ).fetchall()
+        courses = conn.execute(
+            "SELECT course_name FROM courses WHERE is_active = 1 AND institute_id = ? ORDER BY course_name",
+            (institute_id,),
+        ).fetchall()
         return render_template(
-            "certificates/admin_list.html",
-            certs=certs,
-            total_issued=total_issued,
-            issued_today=issued_today,
-            issued_month=issued_month,
-            revoked_count=revoked_count,
-            reissued_count=reissued_count,
-            verifications=verifications,
-            downloads=downloads,
-            prints=prints,
-            views=views,
-            branches=branches,
-            courses=courses
+            "certificates/admin_list.html", certs=certs, **metrics,
+            verifications=audit_counts.get("Verified", 0), downloads=audit_counts.get("Downloaded", 0),
+            prints=audit_counts.get("Printed", 0), branches=branches, courses=courses, filters=filters,
+            tracking_available=available, tracking_message=fulfillment.UNAVAILABLE,
+            fulfillment_counts=fulfillment_counts, fulfillment_labels=fulfillment.LABELS,
+            handover_modes=fulfillment.HANDOVER_MODES, can_revert=actor["role"] == "admin", today_ist=today,
+            action_filters={name: value for name, value in filters.items() if value},
         )
     finally:
         conn.close()
+
+
+@certificates_bp.route("/lms_admin/certificates/<int:cert_id>/fulfillment", methods=["POST"])
+@lms_content_manager_required
+def admin_fulfillment(cert_id):
+    conn = get_conn()
+    try:
+        institute_id = get_current_institute_id(default=1)
+        if not hasattr(conn, "_conn"):
+            conn.execute("BEGIN IMMEDIATE")
+        actor = _certificate_actor(conn, institute_id)
+        if not actor:
+            abort(403)
+        action = request.form.get("action")
+        if action == "revert" and actor["role"] != "admin":
+            abort(403)
+        cert = conn.execute(
+            """SELECT c.id, c.institute_id, c.status, c.snapshot_student_name
+               FROM certificates c
+               JOIN students s ON s.id = c.student_id AND s.institute_id = c.institute_id
+               JOIN courses cr ON cr.id = c.course_id AND cr.institute_id = c.institute_id
+               WHERE c.id = ? AND c.institute_id = ?"""
+            + (" FOR UPDATE" if hasattr(conn, "_conn") else ""),
+            (cert_id, institute_id),
+        ).fetchone()
+        if not cert:
+            abort(404)
+        if action != "revert" and cert["status"] != "Active":
+            abort(400, description="Only active certificates can be printed or distributed.")
+        if not fulfillment.tracking_available(conn):
+            abort(503, description=fulfillment.UNAVAILABLE)
+        ip, agent = _get_client_info()
+        try:
+            message = fulfillment.update_fulfillment(conn, cert, actor, request.form, ip, agent)
+        except ValueError as exc:
+            abort(400, description=str(exc))
+        conn.commit()
+        flash(f"{message}.", "success")
+        filters = {
+            name: request.args[name]
+            for name in ("student", "course", "branch", "status", "fulfillment")
+            if request.args.get(name)
+        }
+        return redirect(url_for("certificates.admin_list", **filters), code=303)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 
 # ---------------------------------------------------------------------------
 # Admin Panel - Issue Certificate Screen
@@ -849,7 +971,13 @@ def admin_templates():
 def admin_audit(cert_id):
     conn = get_conn()
     try:
-        cert = conn.execute("SELECT * FROM certificates WHERE id = ?", (cert_id,)).fetchone()
+        institute_id = get_current_institute_id(default=1)
+        if not _certificate_actor(conn, institute_id):
+            abort(403)
+        cert = conn.execute(
+            "SELECT * FROM certificates WHERE id = ? AND institute_id = ?",
+            (cert_id, institute_id),
+        ).fetchone()
         if not cert:
             abort(404)
         logs = conn.execute(
@@ -858,11 +986,12 @@ def admin_audit(cert_id):
             FROM certificate_audit_logs l
             LEFT JOIN users u ON u.id = l.performed_by
             WHERE l.certificate_id = ?
-            ORDER BY l.created_at DESC
+            ORDER BY l.created_at DESC, l.id DESC
             """,
             (cert_id,)
         ).fetchall()
-        return render_template("certificates/admin_audit.html", cert=cert, logs=logs)
+        return render_template("certificates/admin_audit.html", cert=cert, logs=logs,
+                               fulfillment_labels=fulfillment.LABELS)
     finally:
         conn.close()
 

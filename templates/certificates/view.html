@@ -3,6 +3,7 @@
 {% block title %}Certificate - {{ cert.certificate_number }}{% endblock %}
 
 {% block extra_css %}
+{% if standalone %}<meta name="csrf-token" content="{{ csrf_token() }}">{% endif %}
 <link href="{{ url_for('static', filename='css/certificate.css') }}" rel="stylesheet">
 <style>
   /* Header panel for preview controls */
@@ -328,7 +329,7 @@
     }
   }
 
-  // Print tracking via afterprint events
+  // Browser print events belong to the audit trail only.
   window.onafterprint = function() {
     logActivity("Printed");
   };
