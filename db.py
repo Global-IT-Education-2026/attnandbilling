@@ -2647,6 +2647,30 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_certificates_number ON certificates(certificate_number)")
 
     cur.execute("""
+        CREATE TABLE IF NOT EXISTS certificate_fulfillment (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            institute_id INTEGER NOT NULL,
+            certificate_id INTEGER NOT NULL,
+            fulfillment_status VARCHAR(24) NOT NULL DEFAULT 'pending_print',
+            print_count INTEGER NOT NULL DEFAULT 0,
+            printed_at VARCHAR(40),
+            printed_by INTEGER,
+            distributed_at VARCHAR(40),
+            distributed_by INTEGER,
+            handover_mode VARCHAR(24),
+            received_by VARCHAR(150),
+            reference_note VARCHAR(255),
+            created_at VARCHAR(40) NOT NULL,
+            updated_at VARCHAR(40) NOT NULL,
+            UNIQUE (institute_id, certificate_id)
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_certificate_fulfillment_status
+        ON certificate_fulfillment (institute_id, fulfillment_status)
+    """)
+
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS certificate_audit_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             certificate_id INTEGER NOT NULL,

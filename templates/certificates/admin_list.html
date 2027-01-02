@@ -2,9 +2,45 @@
 
 {% block title %}Certificate Management — LMS Admin{% endblock %}
 
-{% block page_title %}Certificate Management Dashboard{% endblock %}
+{% block page_title %}Certificate Management{% endblock %}
+
+{% block extra_css %}
+<style>
+  .certificate-kpi { min-height: 5rem; }
+  .certificate-kpi[aria-current="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
+  .certificate-table { min-width: 65rem; }
+  .certificate-table th, .certificate-table td { overflow-wrap: anywhere; }
+  .certificate-fulfillment { min-width: 12rem; max-width: 16rem; }
+  .certificate-actions { min-width: 8rem; }
+</style>
+{% endblock %}
+
+{% macro fulfillment_button(action_url, action, label, style) %}
+<form method="post" action="{{ action_url }}" class="m-0">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn btn-sm {{ style }}" name="action" value="{{ action }}">{{ label }}</button>
+</form>
+{% endmacro %}
 
 {% block content %}
+{% set colors = {'pending_print': 'warning', 'printed': 'primary', 'distributed': 'success'} %}
+{% if tracking_available %}
+<div class="row g-2 mb-4" aria-label="Physical fulfillment">
+  {% for key, label in fulfillment_labels.items() %}
+  <div class="col-12 col-sm-4">
+    <a class="card certificate-kpi bg-{{ colors[key] }}-subtle text-{{ colors[key] }}-emphasis text-decoration-none px-3 py-2 h-100"
+       href="{{ url_for('certificates.admin_list', fulfillment=key) }}"
+       {% if filters.fulfillment == key %}aria-current="true"{% endif %}>
+      <span class="small fw-semibold">{{ 'Printed · Ready' if key == 'printed' else label }}</span>
+      <strong class="fs-3">{{ fulfillment_counts[key] }}</strong>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="alert alert-warning" role="status" id="trackingUnavailable">{{ tracking_message }}</div>
+{% endif %}
+
 <!-- Quick Stats Cards -->
 <div class="row g-3 mb-4">
   <div class="col-md-2 col-6">
@@ -49,14 +85,14 @@
 
 <!-- Control Buttons -->
 <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-4">
-  <div class="d-flex gap-2">
+  <div class="d-flex flex-wrap gap-2">
     {% if session.get('role') == 'admin' %}
     <a href="{{ url_for('certificates.admin_issue') }}" class="btn btn-primary d-flex align-items-center gap-1">
       <i class="bi bi-patch-check-fill"></i> Issue Certificate
     </a>
     {% endif %}
   </div>
-  <div class="d-flex gap-2">
+  <div class="d-flex flex-wrap gap-2">
     <a href="{{ url_for('certificates.admin_settings') }}" class="btn btn-outline-secondary d-flex align-items-center gap-1">
       <i class="bi bi-gear-fill"></i> Global Settings
     </a>
@@ -69,14 +105,14 @@
 <!-- Filters Panel -->
 <div class="card shadow-sm border-0 mb-4 p-3 bg-light">
   <form method="GET" class="row g-2 align-items-end">
-    <div class="col-md-3 col-sm-6">
-      <label class="form-label small text-muted mb-1">Search Student</label>
-      <input type="text" name="student" class="form-control form-control-sm" 
+    <div class="col-xl-2 col-md-4 col-sm-6">
+      <label for="filterStudent" class="form-label small text-muted mb-1">Search Student</label>
+      <input id="filterStudent" type="text" name="student" class="form-control form-control-sm"
              placeholder="Name or Student ID..." value="{{ request.args.get('student', '') }}">
     </div>
-    <div class="col-md-3 col-sm-6">
-      <label class="form-label small text-muted mb-1">Course</label>
-      <select name="course" class="form-select form-select-sm">
+    <div class="col-xl-2 col-md-4 col-sm-6">
+      <label for="filterCourse" class="form-label small text-muted mb-1">Course</label>
+      <select id="filterCourse" name="course" class="form-select form-select-sm">
         <option value="">All Courses</option>
         {% for c in courses %}
           <option value="{{ c.course_name }}" {% if request.args.get('course') == c.course_name %}selected{% endif %}>
@@ -85,9 +121,9 @@
         {% endfor %}
       </select>
     </div>
-    <div class="col-md-2 col-sm-4">
-      <label class="form-label small text-muted mb-1">Branch</label>
-      <select name="branch" class="form-select form-select-sm">
+    <div class="col-xl-2 col-md-4 col-sm-6">
+      <label for="filterBranch" class="form-label small text-muted mb-1">Branch</label>
+      <select id="filterBranch" name="branch" class="form-select form-select-sm">
         <option value="">All Branches</option>
         {% for b in branches %}
           <option value="{{ b.branch_name }}" {% if request.args.get('branch') == b.branch_name %}selected{% endif %}>
@@ -96,16 +132,26 @@
         {% endfor %}
       </select>
     </div>
-    <div class="col-md-2 col-sm-4">
-      <label class="form-label small text-muted mb-1">Status</label>
-      <select name="status" class="form-select form-select-sm">
+    <div class="col-xl-2 col-md-4 col-sm-6">
+      <label for="filterStatus" class="form-label small text-muted mb-1">Status</label>
+      <select id="filterStatus" name="status" class="form-select form-select-sm">
         <option value="">All Statuses</option>
         <option value="Active" {% if request.args.get('status') == 'Active' %}selected{% endif %}>Active</option>
         <option value="Revoked" {% if request.args.get('status') == 'Revoked' %}selected{% endif %}>Revoked</option>
         <option value="Re-issued" {% if request.args.get('status') == 'Re-issued' %}selected{% endif %}>Re-issued</option>
       </select>
     </div>
-    <div class="col-md-2 col-sm-4 d-flex gap-1">
+    <div class="col-xl-2 col-md-4 col-sm-6">
+      <label for="filterFulfillment" class="form-label small text-muted mb-1">Fulfillment</label>
+      <select id="filterFulfillment" name="fulfillment" class="form-select form-select-sm"
+              {% if not tracking_available %}disabled aria-describedby="trackingUnavailable"{% endif %}>
+        <option value="">All</option>
+        {% for key, label in fulfillment_labels.items() %}
+        <option value="{{ key }}" {% if filters.fulfillment == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-xl-2 col-md-4 col-sm-6 d-flex gap-1">
       <button type="submit" class="btn btn-sm btn-dark flex-grow-1">Filter</button>
       <a href="{{ url_for('certificates.admin_list') }}" class="btn btn-sm btn-outline-secondary">Clear</a>
     </div>
@@ -114,8 +160,8 @@
 
 <!-- Listing Table -->
 <div class="card shadow-sm border-0">
-  <div class="table-responsive">
-    <table class="table table-hover table-striped align-middle mb-0 small">
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Certificate list, horizontally scrollable">
+    <table class="table certificate-table table-hover table-striped align-middle mb-0 small">
       <thead class="table-dark">
         <tr>
           <th>Cert Number</th>
@@ -126,6 +172,7 @@
           <th>Issue Date</th>
           <th>Branch</th>
           <th>Status</th>
+          <th>Fulfillment</th>
           <th class="text-end">Actions</th>
         </tr>
       </thead>
@@ -152,8 +199,48 @@
                   <span class="badge bg-warning text-dark">Re-issued</span>
                 {% endif %}
               </td>
-              <td class="text-end">
-                <div class="d-flex gap-1 justify-content-end">
+              <td class="certificate-fulfillment">
+                {% if tracking_available %}
+                  {% set physical = cert.physical_status %}
+                  {% set action_url = url_for('certificates.admin_fulfillment', cert_id=cert.id, **action_filters) %}
+                  <span class="badge rounded-pill bg-{{ colors[physical] }}-subtle text-{{ colors[physical] }}-emphasis">
+                    {{ fulfillment_labels[physical] }}
+                  </span>
+                  {% if physical == 'printed' and cert.print_date %}
+                  <span class="small">{{ cert.print_date }} · ×{{ cert.print_count }}</span>
+                  {% elif physical == 'distributed' %}
+                  <span class="small">{{ cert.handover_date }} · {{ handover_modes.get(cert.handover_mode, '') }}</span>
+                  <div class="small text-body-secondary">{{ cert.received_by }}
+                    {% if cert.reference_note %}<span> · {{ cert.reference_note }}</span>{% endif %}
+                  </div>
+                  {% endif %}
+                  <div class="d-flex flex-wrap gap-1 mt-1">
+                    {% if cert.status == 'Active' and physical != 'distributed' %}
+                      {% if physical == 'pending_print' %}
+                        {{ fulfillment_button(action_url, 'mark_printed', 'Mark Printed', 'btn-outline-primary') }}
+                      {% else %}
+                        {{ fulfillment_button(action_url, 'reprint', 'Reprint', 'btn-outline-secondary') }}
+                      {% endif %}
+                      <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal"
+                              data-bs-target="#distributionModal" data-action-url="{{ action_url }}"
+                              data-cert-number="{{ cert.certificate_number }}"
+                              data-printed="{{ 'yes' if cert.printed_at else 'no' }}">Distribute</button>
+                    {% endif %}
+                    {% if can_revert and physical != 'pending_print' %}
+                      <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal"
+                              data-bs-target="#fulfillmentRevertModal" data-action-url="{{ action_url }}"
+                              data-cert-number="{{ cert.certificate_number }}" data-status="{{ physical }}">Revert</button>
+                    {% endif %}
+                  </div>
+                {% elif cert.status == 'Active' %}
+                  <button type="button" class="btn btn-sm btn-outline-primary" disabled
+                          aria-describedby="trackingUnavailable">Mark Printed</button>
+                {% else %}
+                  <span class="text-body-secondary">Unavailable</span>
+                {% endif %}
+              </td>
+              <td class="text-end certificate-actions">
+                <div class="d-flex flex-wrap gap-1 justify-content-end">
                   <a href="{{ url_for('certificates.student_certificate_view', cert_id=cert.id) }}" 
                      class="btn btn-xs btn-outline-primary" title="View Certificate Preview" target="_blank">
                     <i class="bi bi-eye-fill"></i>
@@ -178,13 +265,79 @@
           {% endfor %}
         {% else %}
           <tr>
-            <td colspan="9" class="text-center py-4 text-muted">No certificates found matching filters.</td>
+            <td colspan="10" class="py-4 text-muted">No certificates found matching filters.</td>
           </tr>
         {% endif %}
       </tbody>
     </table>
   </div>
 </div>
+
+{% if tracking_available %}
+<div class="modal fade" id="distributionModal" tabindex="-1" aria-labelledby="distributionTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable">
+    <form method="post" class="modal-content">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="mark_distributed">
+      <div class="modal-header">
+        <h2 id="distributionTitle" class="modal-title fs-5">Distribute Certificate</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary" data-cert-label></p>
+        <label for="handoverMode" class="form-label">Handover mode</label>
+        <select id="handoverMode" name="handover_mode" class="form-select mb-3" required>
+          <option value="">Choose a mode</option>
+          {% for key, label in handover_modes.items() %}
+          <option value="{{ key }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+        <label for="receivedBy" class="form-label">Received by</label>
+        <input id="receivedBy" name="received_by" class="form-control" maxlength="150" aria-describedby="recipientHelp">
+        <div id="recipientHelp" class="form-text mb-3">Uses the student’s name for in-person handover if left blank.</div>
+        <label for="distributedDate" class="form-label">Distribution date (IST)</label>
+        <input id="distributedDate" name="distributed_date" type="date" class="form-control mb-3"
+               value="{{ today_ist }}" max="{{ today_ist }}">
+        <label for="referenceNote" class="form-label">Reference note (optional)</label>
+        <textarea id="referenceNote" name="reference_note" class="form-control" rows="2" maxlength="255"></textarea>
+        <div id="confirmPrintGroup" class="form-check mt-3">
+          <input id="confirmPrint" name="confirm_print" value="1" type="checkbox" class="form-check-input">
+          <label for="confirmPrint" class="form-check-label">Also confirm that it was printed</label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-success btn-sm">Record Distribution</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if can_revert %}
+<div class="modal fade" id="fulfillmentRevertModal" tabindex="-1" aria-labelledby="fulfillmentRevertTitle" aria-hidden="true">
+  <div class="modal-dialog">
+    <form method="post" class="modal-content">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="revert">
+      <input type="hidden" name="expected_status">
+      <div class="modal-header">
+        <h2 id="fulfillmentRevertTitle" class="modal-title fs-5">Revert Fulfillment</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-body-secondary" data-cert-label></p>
+        <label for="fulfillmentRevertReason" class="form-label">Reason</label>
+        <textarea id="fulfillmentRevertReason" name="reason" class="form-control" rows="3" maxlength="255" required></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-danger btn-sm">Confirm Revert</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endif %}
 
 <!-- Reissue Modal -->
 <div class="modal fade" id="reissueModal" tabindex="-1" aria-hidden="true">
@@ -241,6 +394,37 @@
 </div>
 
 <script>
+  const distributionModal = document.getElementById('distributionModal');
+  const handoverMode = document.getElementById('handoverMode');
+  const receivedBy = document.getElementById('receivedBy');
+  function updateRecipientRequirement() {
+    receivedBy.required = ['representative', 'courier'].includes(handoverMode.value);
+    document.getElementById('recipientHelp').textContent = receivedBy.required
+      ? 'Enter the recipient’s name.'
+      : 'Uses the student’s name for in-person handover if left blank.';
+  }
+  handoverMode?.addEventListener('change', updateRecipientRequirement);
+  distributionModal?.addEventListener('show.bs.modal', (event) => {
+    const button = event.relatedTarget;
+    const form = distributionModal.querySelector('form');
+    form.reset();
+    form.action = button.dataset.actionUrl;
+    distributionModal.querySelector('[data-cert-label]').textContent = button.dataset.certNumber;
+    document.getElementById('confirmPrintGroup').hidden = button.dataset.printed === 'yes';
+    updateRecipientRequirement();
+  });
+
+  const fulfillmentRevertModal = document.getElementById('fulfillmentRevertModal');
+  fulfillmentRevertModal?.addEventListener('show.bs.modal', (event) => {
+    const button = event.relatedTarget;
+    const form = fulfillmentRevertModal.querySelector('form');
+    form.reset();
+    form.action = button.dataset.actionUrl;
+    form.elements.expected_status.value = button.dataset.status;
+    const transition = button.dataset.status === 'distributed' ? 'Distributed → Printed' : 'Printed → Pending Print';
+    fulfillmentRevertModal.querySelector('[data-cert-label]').textContent = button.dataset.certNumber + ' · ' + transition;
+  });
+
   function triggerReissue(id, num) {
     document.getElementById("reissueCertNo").innerText = num;
     document.getElementById("reissueForm").action = `/lms_admin/certificates/${id}/reissue`;
