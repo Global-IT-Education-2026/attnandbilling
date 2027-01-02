@@ -106,9 +106,96 @@ def token(client, path=LIST):
     return re.search(r'<meta name="csrf-token" content="([^"]+)"', page.text)[1]
 
 
-def post(client, csrf_token, action, cert_id=71, **fields):
-    return client.post(f"{LIST}/{cert_id}/fulfillment", base_url=ORIGIN,
+def post(client, csrf_token, action, cert_id=71, *, headers=None, query_string=None, **fields):
+    return client.post(f"{LIST}/{cert_id}/fulfillment", base_url=ORIGIN, headers=headers, query_string=query_string,
                        data={"csrf_token": csrf_token, "action": action, **fields})
+
+
+def test_json_fulfillment_lifecycle_matches_list_kpis(app):
+    client = app.test_client()
+    login(client)
+    csrf_token = token(client)
+    with closing(db.get_conn()) as conn:
+        conn.execute("""
+            INSERT INTO certificate_fulfillment (institute_id, certificate_id, fulfillment_status, created_at, updated_at)
+            VALUES (92, 92, 'distributed', '2027-01-01', '2027-01-01'),
+                   (92, 71, 'distributed', '2027-01-01', '2027-01-01')
+        """)
+        conn.commit()
+
+    for action, fields, status, count, message in (
+        ("mark_printed", {}, "printed", 1, "Marked Printed."),
+        ("reprint", {}, "printed", 2, "Reprinted."),
+        ("mark_distributed", {"handover_mode": "courier", "received_by": "Fixture Recipient",
+                              "reference_note": "Fixture note", "distributed_date": "2026-01-02"},
+         "distributed", 2, "Marked Distributed."),
+        ("revert", {"reason": "Fixture correction", "expected_status": "distributed"},
+         "printed", 2, "Fulfillment Reverted."),
+        ("revert", {"reason": "Fixture correction", "expected_status": "printed"},
+         "pending_print", 0, "Fulfillment Reverted."),
+    ):
+        headers = {"X-Requested-With": "fetch"} if action == "reprint" else {"Accept": "application/json"}
+        response = post(client, csrf_token, action, headers=headers, **fields)
+        assert response.status_code == 200
+        result = response.json
+        assert result["ok"] is True and result["cert_id"] == 71 and result["message"] == message
+        assert result["physical_status"] == status and result["print_count"] == count
+        assert bool(result["print_date"]) == bool(count)
+        if status == "distributed":
+            assert result["handover_date"] == "02 Jan"
+            assert result["handover_mode"] == "courier" and result["handover_mode_label"] == "Courier"
+            assert result["received_by"] == "Fixture Recipient" and result["reference_note"] == "Fixture note"
+        else:
+            assert result["handover_date"] == result["handover_mode_label"] == ""
+            assert result["handover_mode"] is result["received_by"] is result["reference_note"] is None
+        page = client.get(f"{LIST}?fulfillment=pending_print", base_url=ORIGIN)
+        counts = {key: int(value) for key, value in re.findall(r'data-fulfillment-count="(\w+)">(\d+)', page.text)}
+        assert result["fulfillment_counts"] == counts == {key: int(key == status) for key in fulfillment.LABELS}
+
+
+def test_json_fulfillment_errors_preserve_csrf_role_tenant_and_availability(app):
+    client = app.test_client()
+    login(client, 72, "staff")
+    csrf_token = token(client)
+    headers = {"Accept": "application/json"}
+    for response, status, fragment in (
+        (post(client, "", "mark_printed", headers=headers), 400, "CSRF"),
+        (post(client, csrf_token, "mark_distributed", headers=headers), 400, "handover mode"),
+        (post(client, csrf_token, "revert", headers=headers, reason="Fixture"), 403, "permission"),
+        (post(client, csrf_token, "mark_printed", 92, headers=headers), 404, "not found"),
+    ):
+        assert response.status_code == status
+        assert response.json["ok"] is False and fragment.lower() in response.json["error"].lower()
+    assert physical_state() is None
+
+    with client.session_transaction(base_url=ORIGIN) as session:
+        session.pop("user_id")
+    response = post(client, csrf_token, "mark_printed", headers=headers)
+    assert response.status_code == 403 and response.json["ok"] is False
+    assert post(client, csrf_token, "mark_printed").status_code == 302
+
+    login(client)
+    csrf_token = token(client)
+    with closing(db.get_conn()) as conn:
+        conn.execute("DROP TABLE certificate_fulfillment")
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM certificate_audit_logs").fetchone()[0] == 0
+    response = post(client, csrf_token, "mark_printed", headers=headers)
+    assert response.status_code == 503
+    assert response.json == {"ok": False, "error": fulfillment.UNAVAILABLE}
+
+
+def test_fulfillment_redirect_keeps_filters_and_row_anchor(app):
+    client = app.test_client()
+    login(client)
+    response = post(client, token(client), "mark_printed",
+                    headers={"Accept": "*/*"}, query_string={"course": "Fixture Course"})
+    assert response.status_code == 303
+    location = urlsplit(response.location)
+    assert location.path == LIST and location.fragment == "cert-71"
+    assert location.query == "course=Fixture+Course"
+    page = client.get(response.location, base_url=ORIGIN)
+    assert '<tr id="cert-71">' in page.text and "Marked Printed." in page.text
 
 
 def physical_state(cert_id=71):
@@ -288,11 +375,7 @@ def test_student_browser_print_is_audit_only(app):
     assert tuple(row) == ("Printed", None)
 
 
-def test_fulfillment_ui_fits_and_distribution_modal_validates(app):
-    playwright = pytest.importorskip("playwright.sync_api")
-    client = app.test_client()
-    login(client)
-
+def serve_fixture_requests(page, client):
     def serve_fixture(route):
         url = urlsplit(route.request.url)
         if url.netloc != urlsplit(ORIGIN).netloc:
@@ -304,11 +387,19 @@ def test_fulfillment_ui_fits_and_distribution_modal_validates(app):
         route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.data)
         response.close()
 
+    page.route("**/*", serve_fixture)
+
+
+def test_fulfillment_ui_fits_and_distribution_modal_validates(app):
+    playwright = pytest.importorskip("playwright.sync_api")
+    client = app.test_client()
+    login(client)
+
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(channel="chrome")
         page = browser.new_page()
         page.set_default_timeout(8000)
-        page.route("**/*", serve_fixture)
+        serve_fixture_requests(page, client)
         for width in (375, 768, 1024, 1440):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.goto(f"{ORIGIN}{LIST}/71/audit").status == 200
@@ -334,6 +425,93 @@ def test_fulfillment_ui_fits_and_distribution_modal_validates(app):
             page.evaluate("window.dispatchEvent(new Event('afterprint'))")
         assert event.value.status == 200
         assert physical_state() is None
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1024, 1440])
+def test_fetch_updates_fulfillment_without_jumping_and_renders_recipient_as_text(app, width):
+    playwright = pytest.importorskip("playwright.sync_api")
+    client = app.test_client()
+    login(client)
+    with closing(db.get_conn()) as conn:
+        conn.executemany("""
+            INSERT INTO certificates
+                (id, institute_id, certificate_number, student_id, course_id, template_id, snapshot_student_name,
+                 snapshot_student_reg, snapshot_course_name, snapshot_course_duration, snapshot_completion_date,
+                 issue_date, created_at, status)
+            SELECT ?, institute_id, ?, student_id, course_id, template_id, snapshot_student_name,
+                   snapshot_student_reg, snapshot_course_name, snapshot_course_duration, snapshot_completion_date,
+                   issue_date, created_at, status
+            FROM certificates WHERE id = 71
+        """, [(cert_id, f"FIXTURE-{cert_id}") for cert_id in range(100, 130)])
+        conn.commit()
+
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(channel="chrome")
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        page.set_default_timeout(8000)
+        serve_fixture_requests(page, client)
+        page.goto(f"{ORIGIN}{LIST}?fulfillment=pending_print")
+        row = page.locator("#cert-71")
+        toast = page.locator("#fulfillmentToast")
+        page.evaluate("window.pageWasNotReloaded = true")
+
+        def position():
+            return page.evaluate("() => [window.scrollY, document.getElementById('certificateList').scrollLeft]")
+
+        mark_printed = row.get_by_role("button", name="Mark Printed")
+        mark_printed.scroll_into_view_if_needed()
+        initial = position()
+        assert initial[0] > 0
+        if width == 375:
+            assert initial[1] > 0
+        assert mark_printed.evaluate("(button) => { button.click(); button.click(); return button.disabled; }")
+        playwright.expect(toast).to_have_text("Marked Printed.")
+        assert position() == initial
+        playwright.expect(row.locator("[data-fulfillment-filter-note]")).to_be_visible()
+        playwright.expect(page.locator('[data-fulfillment-count="pending_print"]')).to_have_text("30")
+        playwright.expect(page.locator('[data-fulfillment-count="printed"]')).to_have_text("1")
+        playwright.expect(row.locator("[data-fulfillment-date]")).to_contain_text("×1")
+
+        reprint = row.get_by_role("button", name="Reprint")
+        reprint.evaluate("(button) => button.click()")
+        playwright.expect(row.locator("[data-fulfillment-date]")).to_contain_text("×2")
+        assert position() == initial
+        reprint.evaluate("(button) => { button.form.elements.csrf_token.value = ''; button.click(); }")
+        playwright.expect(toast).to_contain_text("CSRF")
+        playwright.expect(reprint).to_be_enabled()
+        assert position() == initial and physical_state()["print_count"] == 2
+
+        row.get_by_role("button", name="Distribute").evaluate("(button) => button.click()")
+        distribution = page.get_by_role("dialog", name="Distribute Certificate")
+        distribution.get_by_label("Handover mode").select_option("courier")
+        recipient = "<strong data-fixture>Fixture recipient</strong>"
+        reference = "<em data-fixture>Fixture reference</em>"
+        distribution.get_by_label("Received by").fill(recipient)
+        distribution.get_by_label("Reference note (optional)").fill(reference)
+        distribution.get_by_role("button", name="Record Distribution").click()
+        playwright.expect(toast).to_have_text("Marked Distributed.")
+        distribution.wait_for(state="hidden")
+        playwright.expect(row.locator("[data-fulfillment-recipient]")).to_have_text(f"{recipient} · {reference}")
+        playwright.expect(row.locator("[data-fixture]")).to_have_count(0)
+        playwright.expect(page.locator('[data-fulfillment-count="distributed"]')).to_have_text("1")
+        assert position() == initial
+
+        page.evaluate("window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})")
+        bottom = position()
+        row.get_by_role("button", name="Revert").evaluate("(button) => button.click()")
+        revert = page.get_by_role("dialog", name="Revert Fulfillment")
+        revert.get_by_label("Reason").fill("Fixture correction")
+        revert.get_by_role("button", name="Confirm Revert").click()
+        playwright.expect(toast).to_have_text("Fulfillment Reverted.")
+        revert.wait_for(state="hidden")
+        playwright.expect(row.locator("[data-fulfillment-badge]")).to_have_text("Printed")
+        playwright.expect(row.locator("[data-fulfillment-recipient]")).to_be_hidden()
+        playwright.expect(page.locator('[data-fulfillment-count="distributed"]')).to_have_text("0")
+        assert position() == bottom
+        assert page.evaluate("window.pageWasNotReloaded") is True
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        playwright.expect(toast).to_be_hidden(timeout=4500)
         browser.close()
 
 
