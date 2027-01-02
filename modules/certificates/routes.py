@@ -339,6 +339,33 @@ def _get_client_info():
 # ---------------------------------------------------------------------------
 # Admin Panel - Certificate List / Search
 # ---------------------------------------------------------------------------
+_CERTIFICATE_LIST_FROM = """
+    FROM certificates c
+    JOIN students s ON s.id = c.student_id AND s.institute_id = c.institute_id
+    JOIN courses cr ON cr.id = c.course_id AND cr.institute_id = c.institute_id
+    LEFT JOIN branches b ON b.id = s.branch_id AND b.institute_id = c.institute_id
+"""
+_FULFILLMENT_JOIN = """
+    LEFT JOIN certificate_fulfillment f
+      ON f.certificate_id = c.id AND f.institute_id = c.institute_id
+"""
+
+
+def _fulfillment_counts(conn, institute_id):
+    rows = conn.execute(
+        f"""SELECT COALESCE(f.fulfillment_status, 'pending_print') AS physical_status,
+                   COUNT(*) AS count
+            {_CERTIFICATE_LIST_FROM} {_FULFILLMENT_JOIN}
+            WHERE c.institute_id = ?
+              AND (f.fulfillment_status IN ('printed', 'distributed') OR c.status = 'Active')
+            GROUP BY COALESCE(f.fulfillment_status, 'pending_print')""",
+        (institute_id,),
+    ).fetchall()
+    counts = dict.fromkeys(fulfillment.LABELS, 0)
+    counts.update((row["physical_status"], row["count"]) for row in rows)
+    return counts
+
+
 @certificates_bp.route("/lms_admin/certificates", methods=["GET"])
 @lms_content_manager_required
 def admin_list():
@@ -356,12 +383,7 @@ def admin_list():
         if not available or filters["fulfillment"] not in fulfillment.LABELS:
             filters["fulfillment"] = ""
 
-        from_clause = """
-            FROM certificates c
-            JOIN students s ON s.id = c.student_id AND s.institute_id = c.institute_id
-            JOIN courses cr ON cr.id = c.course_id AND cr.institute_id = c.institute_id
-            LEFT JOIN branches b ON b.id = s.branch_id AND b.institute_id = c.institute_id
-        """
+        from_clause = _CERTIFICATE_LIST_FROM
         select = """
             SELECT c.*, cr.course_name, s.full_name AS student_name, s.student_code, b.branch_name
         """
@@ -371,10 +393,7 @@ def admin_list():
                 f.print_count, f.printed_at, f.distributed_at, f.handover_mode,
                 f.received_by, f.reference_note
             """
-            from_clause += """
-                LEFT JOIN certificate_fulfillment f
-                  ON f.certificate_id = c.id AND f.institute_id = c.institute_id
-            """
+            from_clause += _FULFILLMENT_JOIN
 
         scope = "c.institute_id = ?"
         where = [scope]
@@ -423,17 +442,7 @@ def admin_list():
             (institute_id,),
         ).fetchall()
         audit_counts = {row["action"]: row["count"] for row in events}
-        fulfillment_counts = dict.fromkeys(fulfillment.LABELS, 0)
-        if available:
-            counts = conn.execute(
-                f"""SELECT COALESCE(f.fulfillment_status, 'pending_print') AS physical_status,
-                           COUNT(*) AS count
-                    {from_clause}
-                    WHERE {scope} AND (f.fulfillment_status IN ('printed', 'distributed') OR c.status = 'Active')
-                    GROUP BY COALESCE(f.fulfillment_status, 'pending_print')""",
-                (institute_id,),
-            ).fetchall()
-            fulfillment_counts.update((row["physical_status"], row["count"]) for row in counts)
+        fulfillment_counts = _fulfillment_counts(conn, institute_id) if available else {}
 
         branches = conn.execute(
             "SELECT branch_name FROM branches WHERE is_active = 1 AND institute_id = ? ORDER BY branch_name",
@@ -454,6 +463,49 @@ def admin_list():
         )
     finally:
         conn.close()
+
+
+def _fulfillment_wants_json():
+    return request.endpoint == "certificates.admin_fulfillment" and (
+        request.headers.get("X-Requested-With") == "fetch"
+        or any(media == "application/json" and quality > 0 for media, quality in request.accept_mimetypes)
+    )
+
+
+@certificates_bp.errorhandler(400)
+@certificates_bp.errorhandler(403)
+@certificates_bp.errorhandler(404)
+@certificates_bp.errorhandler(503)
+def _fulfillment_error(error):
+    if _fulfillment_wants_json():
+        return jsonify(ok=False, error=str(error.description)), error.code
+    return error
+
+
+@certificates_bp.after_request
+def _fulfillment_auth_response(response):
+    # The LMS decorator redirects sessions without an eligible role.
+    if response.status_code == 302 and _fulfillment_wants_json():
+        response = jsonify(ok=False, error="Sign in with a certificate management account to continue.")
+        response.status_code = 403
+    return response
+
+
+def _fulfillment_payload(conn, institute_id, cert_id, message):
+    row = conn.execute(
+        """SELECT fulfillment_status, printed_at, print_count, distributed_at,
+                  handover_mode, received_by, reference_note
+           FROM certificate_fulfillment WHERE institute_id = ? AND certificate_id = ?""",
+        (institute_id, cert_id),
+    ).fetchone()
+    return jsonify(
+        ok=True, message=message, cert_id=cert_id, physical_status=row["fulfillment_status"],
+        print_date=fulfillment.display_date(row["printed_at"]), print_count=row["print_count"],
+        handover_date=fulfillment.display_date(row["distributed_at"]), handover_mode=row["handover_mode"],
+        handover_mode_label=fulfillment.HANDOVER_MODES.get(row["handover_mode"], ""),
+        received_by=row["received_by"], reference_note=row["reference_note"],
+        fulfillment_counts=_fulfillment_counts(conn, institute_id),
+    )
 
 
 @certificates_bp.route("/lms_admin/certificates/<int:cert_id>/fulfillment", methods=["POST"])
@@ -490,14 +542,19 @@ def admin_fulfillment(cert_id):
             message = fulfillment.update_fulfillment(conn, cert, actor, request.form, ip, agent)
         except ValueError as exc:
             abort(400, description=str(exc))
+        message = f"{message}."
+        if _fulfillment_wants_json():
+            response = _fulfillment_payload(conn, institute_id, cert_id, message)
+            conn.commit()
+            return response
         conn.commit()
-        flash(f"{message}.", "success")
+        flash(message, "success")
         filters = {
             name: request.args[name]
             for name in ("student", "course", "branch", "status", "fulfillment")
             if request.args.get(name)
         }
-        return redirect(url_for("certificates.admin_list", **filters), code=303)
+        return redirect(url_for("certificates.admin_list", _anchor=f"cert-{cert_id}", **filters), code=303)
     except Exception:
         conn.rollback()
         raise

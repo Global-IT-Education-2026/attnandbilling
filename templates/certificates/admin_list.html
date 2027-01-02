@@ -10,15 +10,27 @@
   .certificate-kpi[aria-current="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
   .certificate-table { min-width: 65rem; }
   .certificate-table th, .certificate-table td { overflow-wrap: anywhere; }
+  .certificate-table tbody tr { scroll-margin-top: 90px; }
   .certificate-fulfillment { min-width: 12rem; max-width: 16rem; }
   .certificate-actions { min-width: 8rem; }
+  .certificate-toast {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 1100;
+    max-width: min(24rem, calc(100vw - 2rem));
+    overflow-wrap: anywhere;
+  }
 </style>
 {% endblock %}
 
-{% macro fulfillment_button(action_url, action, label, style) %}
-<form method="post" action="{{ action_url }}" class="m-0">
+{% macro fulfillment_button(action_url, physical) %}
+{% set pending = physical == 'pending_print' %}
+<form method="post" action="{{ action_url }}" class="m-0" data-fulfillment-form data-print-form
+      {% if physical == 'distributed' %}hidden{% endif %}>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <button class="btn btn-sm {{ style }}" name="action" value="{{ action }}">{{ label }}</button>
+  <button class="btn btn-sm {{ 'btn-outline-primary' if pending else 'btn-outline-secondary' }}"
+          name="action" value="{{ 'mark_printed' if pending else 'reprint' }}">{{ 'Mark Printed' if pending else 'Reprint' }}</button>
 </form>
 {% endmacro %}
 
@@ -32,7 +44,7 @@
        href="{{ url_for('certificates.admin_list', fulfillment=key) }}"
        {% if filters.fulfillment == key %}aria-current="true"{% endif %}>
       <span class="small fw-semibold">{{ 'Printed · Ready' if key == 'printed' else label }}</span>
-      <strong class="fs-3">{{ fulfillment_counts[key] }}</strong>
+      <strong class="fs-3" data-fulfillment-count="{{ key }}">{{ fulfillment_counts[key] }}</strong>
     </a>
   </div>
   {% endfor %}
@@ -160,7 +172,7 @@
 
 <!-- Listing Table -->
 <div class="card shadow-sm border-0">
-  <div class="table-responsive" tabindex="0" role="region" aria-label="Certificate list, horizontally scrollable">
+  <div class="table-responsive" id="certificateList" tabindex="0" role="region" aria-label="Certificate list, horizontally scrollable">
     <table class="table certificate-table table-hover table-striped align-middle mb-0 small">
       <thead class="table-dark">
         <tr>
@@ -179,7 +191,7 @@
       <tbody>
         {% if certs %}
           {% for cert in certs %}
-            <tr>
+            <tr id="cert-{{ cert.id }}">
               <td class="fw-bold">{{ cert.certificate_number }}</td>
               <td>
                 <div class="fw-semibold">{{ cert.student_name }}</div>
@@ -199,39 +211,42 @@
                   <span class="badge bg-warning text-dark">Re-issued</span>
                 {% endif %}
               </td>
-              <td class="certificate-fulfillment">
+              <td class="certificate-fulfillment" tabindex="-1">
                 {% if tracking_available %}
                   {% set physical = cert.physical_status %}
                   {% set action_url = url_for('certificates.admin_fulfillment', cert_id=cert.id, **action_filters) %}
-                  <span class="badge rounded-pill bg-{{ colors[physical] }}-subtle text-{{ colors[physical] }}-emphasis">
+                  <span data-fulfillment-badge class="badge rounded-pill bg-{{ colors[physical] }}-subtle text-{{ colors[physical] }}-emphasis">
                     {{ fulfillment_labels[physical] }}
                   </span>
-                  {% if physical == 'printed' and cert.print_date %}
-                  <span class="small">{{ cert.print_date }} · ×{{ cert.print_count }}</span>
-                  {% elif physical == 'distributed' %}
-                  <span class="small">{{ cert.handover_date }} · {{ handover_modes.get(cert.handover_mode, '') }}</span>
-                  <div class="small text-body-secondary">{{ cert.received_by }}
-                    {% if cert.reference_note %}<span> · {{ cert.reference_note }}</span>{% endif %}
+                  <span class="small" data-fulfillment-date>
+                    {% if physical == 'printed' and cert.print_date %}
+                      {{ cert.print_date }} · ×{{ cert.print_count }}
+                    {% elif physical == 'distributed' %}
+                      {{ cert.handover_date }} · {{ handover_modes.get(cert.handover_mode, '') }}
+                    {% endif %}
+                  </span>
+                  <div class="small text-body-secondary" data-fulfillment-recipient {% if physical != 'distributed' %}hidden{% endif %}>
+                    {% if physical == 'distributed' %}
+                      {{ cert.received_by }}{% if cert.reference_note %} · {{ cert.reference_note }}{% endif %}
+                    {% endif %}
                   </div>
-                  {% endif %}
                   <div class="d-flex flex-wrap gap-1 mt-1">
-                    {% if cert.status == 'Active' and physical != 'distributed' %}
-                      {% if physical == 'pending_print' %}
-                        {{ fulfillment_button(action_url, 'mark_printed', 'Mark Printed', 'btn-outline-primary') }}
-                      {% else %}
-                        {{ fulfillment_button(action_url, 'reprint', 'Reprint', 'btn-outline-secondary') }}
-                      {% endif %}
+                    {% if cert.status == 'Active' %}
+                      {{ fulfillment_button(action_url, physical) }}
                       <button type="button" class="btn btn-sm btn-outline-success" data-bs-toggle="modal"
-                              data-bs-target="#distributionModal" data-action-url="{{ action_url }}"
+                              data-bs-target="#distributionModal" data-action-url="{{ action_url }}" data-distribute-trigger
                               data-cert-number="{{ cert.certificate_number }}"
-                              data-printed="{{ 'yes' if cert.printed_at else 'no' }}">Distribute</button>
+                              data-printed="{{ 'yes' if cert.printed_at else 'no' }}"
+                              {% if physical == 'distributed' %}hidden{% endif %}>Distribute</button>
                     {% endif %}
-                    {% if can_revert and physical != 'pending_print' %}
+                    {% if can_revert %}
                       <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal"
-                              data-bs-target="#fulfillmentRevertModal" data-action-url="{{ action_url }}"
-                              data-cert-number="{{ cert.certificate_number }}" data-status="{{ physical }}">Revert</button>
+                              data-bs-target="#fulfillmentRevertModal" data-action-url="{{ action_url }}" data-revert-trigger
+                              data-cert-number="{{ cert.certificate_number }}" data-status="{{ physical }}"
+                              {% if physical == 'pending_print' %}hidden{% endif %}>Revert</button>
                     {% endif %}
                   </div>
+                  <div class="small text-body-secondary" data-fulfillment-filter-note hidden>Outside the current filter</div>
                 {% elif cert.status == 'Active' %}
                   <button type="button" class="btn btn-sm btn-outline-primary" disabled
                           aria-describedby="trackingUnavailable">Mark Printed</button>
@@ -274,9 +289,11 @@
 </div>
 
 {% if tracking_available %}
+<div class="certificate-toast rounded shadow px-3 py-2 small" id="fulfillmentToast"
+     role="status" aria-live="polite" aria-atomic="true" hidden></div>
 <div class="modal fade" id="distributionModal" tabindex="-1" aria-labelledby="distributionTitle" aria-hidden="true">
   <div class="modal-dialog modal-dialog-scrollable">
-    <form method="post" class="modal-content">
+    <form method="post" class="modal-content" data-fulfillment-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="action" value="mark_distributed">
       <div class="modal-header">
@@ -316,7 +333,7 @@
 {% if can_revert %}
 <div class="modal fade" id="fulfillmentRevertModal" tabindex="-1" aria-labelledby="fulfillmentRevertTitle" aria-hidden="true">
   <div class="modal-dialog">
-    <form method="post" class="modal-content">
+    <form method="post" class="modal-content" data-fulfillment-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="action" value="revert">
       <input type="hidden" name="expected_status">
@@ -408,7 +425,8 @@
     const button = event.relatedTarget;
     const form = distributionModal.querySelector('form');
     form.reset();
-    form.action = button.dataset.actionUrl;
+    form.setAttribute('action', button.dataset.actionUrl);
+    form.dataset.rowId = button.closest('tr').id;
     distributionModal.querySelector('[data-cert-label]').textContent = button.dataset.certNumber;
     document.getElementById('confirmPrintGroup').hidden = button.dataset.printed === 'yes';
     updateRecipientRequirement();
@@ -419,11 +437,157 @@
     const button = event.relatedTarget;
     const form = fulfillmentRevertModal.querySelector('form');
     form.reset();
-    form.action = button.dataset.actionUrl;
+    form.setAttribute('action', button.dataset.actionUrl);
+    form.dataset.rowId = button.closest('tr').id;
     form.elements.expected_status.value = button.dataset.status;
     const transition = button.dataset.status === 'distributed' ? 'Distributed → Printed' : 'Printed → Pending Print';
     fulfillmentRevertModal.querySelector('[data-cert-label]').textContent = button.dataset.certNumber + ' · ' + transition;
   });
+
+  {% if tracking_available %}
+  const certificateList = document.getElementById('certificateList');
+  const fulfillmentToast = document.getElementById('fulfillmentToast');
+  const fulfillmentLabels = {{ fulfillment_labels | tojson }};
+  const fulfillmentColors = {{ colors | tojson }};
+  const activeFulfillmentFilter = {{ filters.fulfillment | tojson }};
+  const modalScrollPositions = new WeakMap();
+  let toastTimer;
+  let savingFulfillment = false;
+
+  function fulfillmentScrollPosition() {
+    return { horizontal: certificateList.scrollLeft, x: window.scrollX, y: window.scrollY };
+  }
+
+  function restoreFulfillmentScroll(position) {
+    certificateList.scrollLeft = position.horizontal;
+    window.scrollTo({ left: position.x, top: position.y, behavior: 'instant' });
+  }
+
+  for (const modal of [distributionModal, fulfillmentRevertModal].filter(Boolean)) {
+    modal.addEventListener('show.bs.modal', () => modalScrollPositions.set(modal, fulfillmentScrollPosition()));
+    modal.addEventListener('shown.bs.modal', () => restoreFulfillmentScroll(modalScrollPositions.get(modal)));
+  }
+
+  function showFulfillmentToast(message, error = false) {
+    clearTimeout(toastTimer);
+    fulfillmentToast.classList.toggle('text-bg-dark', !error);
+    fulfillmentToast.classList.toggle('text-bg-danger', error);
+    fulfillmentToast.hidden = false;
+    fulfillmentToast.textContent = message;
+    toastTimer = setTimeout(() => {
+      fulfillmentToast.hidden = true;
+      fulfillmentToast.textContent = '';
+    }, 3000);
+  }
+
+  function updateFulfillmentCell(cell, result) {
+    const status = result.physical_status;
+    const pending = status === 'pending_print';
+    const distributed = status === 'distributed';
+    const color = fulfillmentColors[status];
+    const badge = cell.querySelector('[data-fulfillment-badge]');
+    badge.className = 'badge rounded-pill bg-' + color + '-subtle text-' + color + '-emphasis';
+    badge.textContent = fulfillmentLabels[status];
+    cell.querySelector('[data-fulfillment-date]').textContent = distributed
+      ? [result.handover_date, result.handover_mode_label].filter(Boolean).join(' · ')
+      : (result.print_date && !pending ? result.print_date + ' · ×' + result.print_count : '');
+
+    const recipient = cell.querySelector('[data-fulfillment-recipient]');
+    recipient.hidden = !distributed;
+    recipient.textContent = [result.received_by, result.reference_note].filter(Boolean).join(' · ');
+
+    const printForm = cell.querySelector('[data-print-form]');
+    if (printForm) {
+      printForm.hidden = distributed;
+      const printButton = printForm.elements.action;
+      printButton.value = pending ? 'mark_printed' : 'reprint';
+      printButton.textContent = pending ? 'Mark Printed' : 'Reprint';
+      printButton.classList.toggle('btn-outline-primary', pending);
+      printButton.classList.toggle('btn-outline-secondary', !pending);
+      const distributeButton = cell.querySelector('[data-distribute-trigger]');
+      distributeButton.hidden = distributed;
+      distributeButton.dataset.printed = result.print_date ? 'yes' : 'no';
+    }
+    const revertButton = cell.querySelector('[data-revert-trigger]');
+    if (revertButton) {
+      revertButton.hidden = pending;
+      revertButton.dataset.status = status;
+    }
+    const outsideFilter = Boolean(activeFulfillmentFilter && activeFulfillmentFilter !== status);
+    cell.classList.toggle('table-secondary', outsideFilter);
+    cell.querySelector('[data-fulfillment-filter-note]').hidden = !outsideFilter;
+  }
+
+  if (window.fetch && window.FormData) {
+    document.addEventListener('submit', async (event) => {
+      const form = event.target;
+      if (!form.matches('[data-fulfillment-form]')) return;
+      event.preventDefault();
+      if (savingFulfillment) return;
+      const row = form.closest('tr') || document.getElementById(form.dataset.rowId);
+      const cell = row.querySelector('.certificate-fulfillment');
+      const button = event.submitter || form.querySelector('button[type="submit"], button:not([type])');
+      const data = new FormData(form);
+      if (button?.name) data.set(button.name, button.value);
+      const modal = form.closest('.modal');
+      const modalPosition = modalScrollPositions.get(modal);
+      const restoreButtonFocus = document.activeElement === button;
+      savingFulfillment = true;
+      if (button) button.disabled = true;
+
+      try {
+        const response = await fetch(form.getAttribute('action'), {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+          body: data,
+          redirect: 'error',
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.ok) {
+          showFulfillmentToast(result?.error || 'Could not save fulfillment. Reload the list to check its status.', true);
+          return;
+        }
+
+        const openModal = modal?.classList.contains('show') && form.dataset.rowId === row.id;
+        const position = openModal ? modalPosition : fulfillmentScrollPosition();
+        const cellHeight = cell.getBoundingClientRect().height;
+        const restoreScroll = () => {
+          // Keep the old row height if a shorter cell would clamp the scroll at the page bottom.
+          const root = document.documentElement;
+          if (root.scrollHeight - root.clientHeight < position.y) {
+            cell.style.height = Math.ceil(cellHeight) + 'px';
+          }
+          restoreFulfillmentScroll(position);
+        };
+        updateFulfillmentCell(cell, result);
+        document.querySelectorAll('[data-fulfillment-count]').forEach((count) => {
+          count.textContent = result.fulfillment_counts[count.dataset.fulfillmentCount];
+        });
+        if (openModal) {
+          const hideModal = () => bootstrap.Modal.getInstance(modal)?.hide();
+          // Bootstrap ignores hide() while the opening animation is running.
+          modal.addEventListener('shown.bs.modal', hideModal, { once: true });
+          modal.addEventListener('hidden.bs.modal', () => {
+            modal.removeEventListener('shown.bs.modal', hideModal);
+            cell.focus({ preventScroll: true });
+            restoreScroll();
+          }, { once: true });
+          hideModal();
+        } else if (!modal && restoreButtonFocus) {
+          button.disabled = false;
+          button.focus({ preventScroll: true });
+        }
+        restoreScroll();
+        showFulfillmentToast(result.message);
+      } catch {
+        showFulfillmentToast('Could not save fulfillment. Reload the list to check its status.', true);
+      } finally {
+        savingFulfillment = false;
+        if (button) button.disabled = false;
+      }
+    });
+  }
+  {% endif %}
 
   function triggerReissue(id, num) {
     document.getElementById("reissueCertNo").innerText = num;
