@@ -42,11 +42,26 @@ INSERT INTO lms_topics VALUES (1,72,1),(2,72,1),(3,72,0),(4,73,1),(9,71,1),(10,7
 INSERT INTO lms_batch_topic_progress VALUES (7,71,1,NULL),(7,71,1,NULL),(7,71,4,NULL),(7,71,5,NULL),(7,71,999,NULL),(7,71,NULL,2),(7,72,NULL,1),(7,73,1,NULL),(7,16,1,NULL),(8,73,1,NULL),(16,71,1,NULL),(10,74,NULL,10),(10,74,NULL,11);
 '''
 
+# What the Batch Planner reads besides the syllabus progress. The staff dashboard test adds its own.
+PLANNER_SCHEMA = '''
+ALTER TABLE courses ADD COLUMN duration_hours INTEGER;
+ALTER TABLE courses ADD COLUMN is_active INTEGER DEFAULT 1;
+ALTER TABLE batches ADD COLUMN trainer_id INTEGER;
+ALTER TABLE student_batches ADD COLUMN student_id INTEGER;
+CREATE TABLE users (id INTEGER PRIMARY KEY,institute_id INTEGER,full_name VARCHAR(80),role VARCHAR(16),is_active INTEGER);
+CREATE TABLE students (id INTEGER PRIMARY KEY,institute_id INTEGER,branch_id INTEGER,full_name VARCHAR(80),status VARCHAR(16));
+CREATE TABLE invoices (id INTEGER PRIMARY KEY,institute_id INTEGER,student_id INTEGER,status VARCHAR(32));
+CREATE TABLE invoice_items (id INTEGER PRIMARY KEY,invoice_id INTEGER,course_id INTEGER);
+CREATE TABLE leads (id INTEGER PRIMARY KEY,institute_id INTEGER,branch_id INTEGER,interested_courses VARCHAR(120),start_timeframe VARCHAR(40),status VARCHAR(16),is_deleted INTEGER);
+CREATE TABLE tenant_attendance_calendar_settings (institute_id INTEGER,working_days VARCHAR(20));
+CREATE TABLE tenant_attendance_holidays (institute_id INTEGER,holiday_date VARCHAR(16));
+'''
 
-def initialize(conn):
-    for statement in SCHEMA.split(';'):
+
+def initialize(conn, schema=SCHEMA):
+    for statement in schema.split(';'):
         if statement.strip():
-            if isinstance(conn, MySQLConnectionWrapper) and statement.strip().startswith('CREATE TABLE'):
+            if isinstance(conn, MySQLConnectionWrapper) and statement.strip().startswith(('CREATE TABLE', 'ALTER TABLE')):
                 with conn._conn.cursor() as cursor:
                     cursor.execute(statement)
             else:
@@ -62,7 +77,7 @@ def database(tmp_path):
         conn.row_factory = sqlite3.Row
         return conn
     conn = connect()
-    initialize(conn)
+    initialize(conn, SCHEMA+PLANNER_SCHEMA)
     conn.close()
     return connect
 
@@ -77,6 +92,7 @@ def planner_app(connect,monkeypatch,real_templates=False):
     app.register_blueprint(bp,url_prefix='/attendance')
     app.add_url_rule('/login',endpoint='core.login',view_func=lambda:'login')
     app.add_url_rule('/branch/<int:branch_id>/edit',endpoint='core.branch_edit',view_func=lambda branch_id:'branch')
+    app.add_url_rule('/student/<int:student_id>',endpoint='billing.student_profile',view_func=lambda student_id:'student')
     monkeypatch.setattr(routes,'get_conn',connect)
     monkeypatch.setattr(routes,'get_current_institute_id',lambda **kwargs:7)
     if real_templates:
@@ -89,7 +105,7 @@ def planner_app(connect,monkeypatch,real_templates=False):
         def serializable(value):
             if isinstance(value,(dict,sqlite3.Row)):
                 return {key:serializable(value[key]) for key in value.keys()}
-            if isinstance(value,list):
+            if isinstance(value,(list,set,tuple)):
                 return [serializable(item) for item in value]
             return value
         monkeypatch.setattr(routes,'render_template',lambda template,**context:serializable(context))
@@ -189,7 +205,7 @@ def test_mysql_bulk_summary_and_real_planner_query(mysql_server,monkeypatch):
     def connect():
         return MySQLConnectionWrapper(pymysql.connect(**mysql_server,database=database_name))
     conn = connect()
-    initialize(conn)
+    initialize(conn, SCHEMA+PLANNER_SCHEMA)
     assert_progress(conn)
     conn.close()
     app,client = planner_app(connect,monkeypatch)

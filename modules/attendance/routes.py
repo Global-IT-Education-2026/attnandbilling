@@ -7,6 +7,8 @@ import math
 from db import get_conn, log_activity
 from functools import wraps
 from services.tenant_context import get_current_institute_id
+from services.batch_planner import batch_form_values, build_planner
+from services.batch_schedule import IST
 from services.batch_syllabus_progress import batch_syllabus_progress
 
 attendance_bp = Blueprint('attendance', __name__)
@@ -650,8 +652,11 @@ def create_batch():
         inst_opening = min(openings) if openings else '08:00'
         inst_closing = max(closings) if closings else '20:00'
 
+        # The Batch Planner links here with the chosen branch, course, dates and times.
+        prefill = batch_form_values(request.args, {b['id'] for b in branches}, {c['id'] for c in courses})
+
         return render_template('attendance/batch_form.html',
-                             batch=None, courses=courses, trainers=trainers, 
+                             batch=prefill, courses=courses, trainers=trainers, 
                              branches=branches, inst_opening=inst_opening,
                              inst_closing=inst_closing, user=user,
                              website_visibility_available=website_batches.visibility_available(conn))
@@ -2983,263 +2988,21 @@ def batch_planner():
             selected_branch_id = branches[0]['id']
 
         selected_branch = None
-        existing_batches = []
-        future_batches = []
-        capacity_info = {}
-        suggested_slots = []
-        upcoming_opportunities = []
-        opening_time = None
-        closing_time = None
-        batch_duration_mins = request.args.get('batch_duration_mins', 120, type=int)
-        if batch_duration_mins < 30:
-            batch_duration_mins = 30
-
+        planner = {'existing_batches': [], 'future_batches': [], 'capacity_info': {}}
         if selected_branch_id:
             selected_branch = next((branch for branch in branches if branch['id'] == selected_branch_id), None)
             if selected_branch is None:
                 return 'Branch not found or access denied.', 403
-
-            cur.execute("""
-                SELECT b.id, b.batch_name, b.start_time, b.end_time, b.status,
-                       b.start_date, b.end_date,
-                       c.course_name,
-                       COUNT(sb.id) as student_count,
-                       COUNT(CASE WHEN sb.uses_own_laptop = 0 THEN 1 END) as computer_count
-                FROM batches b
-                LEFT JOIN courses c ON b.course_id = c.id AND c.institute_id = ?
-                LEFT JOIN student_batches sb ON sb.batch_id = b.id AND sb.status = 'active'
-                WHERE b.branch_id = ? AND b.status = 'active'
-                GROUP BY b.id
-                ORDER BY b.start_time
-            """, (current_inst, selected_branch_id,))
-            raw_batches = cur.fetchall()
-
-            no_of_computers = selected_branch['no_of_computers'] if selected_branch['no_of_computers'] else 0
-
-            batch_list = [dict(row) for row in raw_batches]
-            progress = batch_syllabus_progress(conn, current_inst, [batch['id'] for batch in batch_list])
-            for batch in batch_list:
-                batch['syllabus_progress'] = progress[batch['id']]
-
-            # Split into currently-running vs future-planned based on start_date
-            IST = timezone(timedelta(hours=5, minutes=30))
-            today_str = datetime.now(IST).strftime('%Y-%m-%d')
-            today_date = datetime.now(IST).date()
-
-            running_batches = [
-                b for b in batch_list
-                if not b.get('start_date') or b['start_date'] <= today_str
-            ]
-            future_batches = [
-                b for b in batch_list
-                if b.get('start_date') and b['start_date'] > today_str
-            ]
-
-            def _duration_str(batch):
-                if batch['start_time'] and batch['end_time']:
-                    try:
-                        sh, sm = map(int, batch['start_time'].split(':'))
-                        eh, em = map(int, batch['end_time'].split(':'))
-                        diff_mins = (eh * 60 + em) - (sh * 60 + sm)
-                        if diff_mins > 0:
-                            h, m = divmod(diff_mins, 60)
-                            return f"{h}h {m}m" if m else f"{h}h"
-                    except Exception:
-                        pass
-                return '—'
-
-            def _date_display(date_str):
-                if not date_str:
-                    return None, None
-                try:
-                    d = datetime.strptime(date_str, '%Y-%m-%d').date()
-                    return d.strftime('%d-%m-%Y'), (d - today_date).days
-                except Exception:
-                    return date_str, None
-
-            # Capacity calculations — only running batches count
-            for batch in running_batches:
-                s1 = batch['start_time'] or '00:00'
-                e1 = batch['end_time'] or '23:59'
-                concurrent_students = 0
-                concurrent_computers = 0
-                for other in running_batches:
-                    s2 = other['start_time'] or '00:00'
-                    e2 = other['end_time'] or '23:59'
-                    if s1 < e2 and s2 < e1:
-                        concurrent_students += other['student_count']
-                        concurrent_computers += other['computer_count']
-                batch['concurrent_students'] = concurrent_students
-                batch['concurrent_computers'] = concurrent_computers
-                batch['computers_free'] = max(0, no_of_computers - concurrent_computers)
-                batch['duration_str'] = _duration_str(batch)
-                batch['end_date_display'], batch['days_remaining'] = _date_display(batch.get('end_date'))
-
-            # Future batches — no capacity math, just display fields
-            for batch in future_batches:
-                batch['duration_str'] = _duration_str(batch)
-                batch['start_date_display'], batch['days_until_start'] = _date_display(batch.get('start_date'))
-                batch['end_date_display'], batch['days_remaining'] = _date_display(batch.get('end_date'))
-
-            existing_batches = running_batches
-
-            # --- Build Upcoming Batch Opportunities ---
-            # Only based on currently-running batches — future planned batches excluded
-
-            # Collect running batches that have a future end_date
-            batches_with_end = [
-                b for b in running_batches
-                if b.get('end_date') and b['end_date'] >= today_str
-            ]
-
-            # Get unique end_dates sorted ascending
-            unique_end_dates = sorted(set(b['end_date'] for b in batches_with_end))
-
-            upcoming_opportunities = []
-            for pivot_date in unique_end_dates:
-                pivot_dt = datetime.strptime(pivot_date, '%Y-%m-%d').date()
-                days_away = (pivot_dt - today_date).days
-
-                # Running batches ending ON this pivot date
-                ending_batches = [b for b in running_batches if b.get('end_date') == pivot_date]
-
-                # Running batches that remain active AFTER this pivot date
-                # + ALL future planned batches (already committed computers, must be counted)
-                remaining_batches = [
-                    b for b in running_batches
-                    if not b.get('end_date') or b['end_date'] > pivot_date
-                ] + future_batches
-
-                # For each time slot affected (batches ending on this date),
-                # compute how many computers free up per slot group
-                slot_seen = set()
-                slot_opportunities = []
-                for eb in ending_batches:
-                    slot_key = (eb['start_time'], eb['end_time'])
-                    if slot_key in slot_seen:
-                        continue
-                    slot_seen.add(slot_key)
-
-                    s1 = eb['start_time'] or '00:00'
-                    e1 = eb['end_time'] or '23:59'
-
-                    # Computers freed = sum of computer_count of all batches ending on this date
-                    # that overlap with this slot
-                    computers_freed = sum(
-                        b['computer_count'] for b in ending_batches
-                        if (b['start_time'] or '00:00') == s1 and (b['end_time'] or '23:59') == e1
-                    )
-
-                    # Concurrent computers still in use after this date in this slot
-                    remaining_concurrent = 0
-                    for rb in remaining_batches:
-                        rs = rb['start_time'] or '00:00'
-                        re_ = rb['end_time'] or '23:59'
-                        if s1 < re_ and rs < e1:
-                            remaining_concurrent += rb['computer_count']
-
-                    new_free = max(0, no_of_computers - remaining_concurrent)
-
-                    slot_opportunities.append({
-                        'start_time': s1,
-                        'end_time': e1,
-                        'computers_freed': computers_freed,
-                        'new_free_total': new_free,
-                        'remaining_concurrent': remaining_concurrent,
-                    })
-
-                upcoming_opportunities.append({
-                    'end_date': pivot_date,
-                    'end_date_display': pivot_dt.strftime('%d-%m-%Y'),
-                    'days_away': days_away,
-                    'batches_ending': ending_batches,
-                    'slot_opportunities': slot_opportunities,
-                })
-
-            proposed_start = request.args.get('proposed_start', '')
-            proposed_end = request.args.get('proposed_end', '')
-            proposed_students = request.args.get('proposed_students', 0, type=int)
-
-            capacity_info = {
-                'no_of_computers': no_of_computers,
-                'proposed_start': proposed_start,
-                'proposed_end': proposed_end,
-                'proposed_students': proposed_students,
-                'checked': False,
-                'conflicting_batches': [],
-                'peak_concurrent': 0,
-                'computers_free': no_of_computers,
-                'can_fit': None,
-            }
-
-            if proposed_start and proposed_end:
-                capacity_info['checked'] = True
-                conflicting = []
-                peak = 0
-                for batch in existing_batches:
-                    s2 = batch['start_time'] or '00:00'
-                    e2 = batch['end_time'] or '23:59'
-                    if proposed_start < e2 and s2 < proposed_end:
-                        conflicting.append(batch)
-                        peak += batch['computer_count']
-
-                computers_free = no_of_computers - peak
-                capacity_info['conflicting_batches'] = conflicting
-                capacity_info['peak_concurrent'] = peak
-                capacity_info['computers_free'] = computers_free
-                capacity_info['can_fit'] = (computers_free >= proposed_students) if no_of_computers > 0 else None
-
-            # Compute suggested specific-duration batch slots
-            suggested_slots = []
-            opening_time = selected_branch['opening_time'] if selected_branch['opening_time'] else None
-            closing_time = selected_branch['closing_time'] if selected_branch['closing_time'] else None
-
-            if opening_time and closing_time and no_of_computers > 0:
-                oh, om = map(int, opening_time.split(':'))
-                ch, cm = map(int, closing_time.split(':'))
-                open_mins = oh * 60 + om
-                close_mins = ch * 60 + cm
-
-                candidate = open_mins
-                while candidate + batch_duration_mins <= close_mins:
-                    slot_start = f"{candidate // 60:02d}:{candidate % 60:02d}"
-                    slot_end_mins = candidate + batch_duration_mins
-                    slot_end = f"{slot_end_mins // 60:02d}:{slot_end_mins % 60:02d}"
-
-                    # Count computer-using students concurrent during this proposed slot
-                    peak = 0
-                    for batch in existing_batches:
-                        bs = batch['start_time'] or '00:00'
-                        be = batch['end_time'] or '23:59'
-                        if slot_start < be and bs < slot_end:
-                            peak += batch['computer_count']
-
-                    free = max(0, no_of_computers - peak)
-                    if free > 0:
-                        h2, m2 = divmod(batch_duration_mins, 60)
-                        dur_str = f"{h2}h {m2}m" if m2 else f"{h2}h"
-                        suggested_slots.append({
-                            'start': slot_start,
-                            'end': slot_end,
-                            'computers_free': free,
-                            'occupied': peak,
-                            'duration_str': dur_str,
-                        })
-
-                    candidate += 30  # step every 30 minutes
+            planner = build_planner(
+                conn, current_inst, selected_branch, {branch['id'] for branch in branches},
+                request.args, datetime.now(IST).date(), batch_syllabus_progress,
+            )
 
         return render_template('attendance/batch_planner.html',
                                branches=branches,
                                selected_branch=selected_branch,
                                selected_branch_id=selected_branch_id,
-                               existing_batches=existing_batches,
-                               future_batches=future_batches if selected_branch_id else [],
-                               capacity_info=capacity_info,
-                               suggested_slots=suggested_slots,
-                               opening_time=opening_time,
-                               closing_time=closing_time,
-                               batch_duration_mins=batch_duration_mins,
-                               upcoming_opportunities=upcoming_opportunities if selected_branch_id else [])
+                               **planner)
     finally:
         conn.close()
 
